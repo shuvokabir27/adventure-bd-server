@@ -1,0 +1,30 @@
+{
+ "name": "Adventure BD",
+ "short_name": "Adventure BD",
+ "lang": "bn",
+ "start_url": "./",
+ "scope": "./",
+ "display": "standalone",
+ "orientation": "any",
+ "background_color": "#07110e",
+ "theme_color": "#07110e",
+ "icons": [
+  {
+   "src": "icon-192.png",
+   "sizes": "192x192",
+   "type": "image/png"
+  },
+  {
+   "src": "icon-512.png",
+   "sizes": "512x512",
+   "type": "image/png"
+  },
+  {
+   "src": "icon-mask.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "maskable"
+  }
+ ],
+ "description": "আসল ম্যাপ ধরে বাংলাদেশ ঘোরার 3D গেম"
+}

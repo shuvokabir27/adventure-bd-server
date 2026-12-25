@@ -14,7 +14,7 @@ const code4 = () => { const a = crypto.getRandomValues(new Uint32Array(4)); retu
 export default {
   async fetch(req, env) {
     const u = new URL(req.url);
-    if (u.pathname === '/') return new Response('Adventure BD server: OK\n', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+    if (u.pathname === '/ok') return new Response('Adventure BD server: OK\n', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     if (u.pathname !== '/ws') return new Response('not found', { status: 404 });
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('websocket only', { status: 426 });
     if (env.LIMIT) { const { success } = await env.LIMIT.limit({ key: req.headers.get('CF-Connecting-IP') || 'x' }); if (!success) return new Response('slow down', { status: 429 }); }
