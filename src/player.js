@@ -1,7 +1,7 @@
 // Adventure BD: one player's profile. His money, his cars and his record live here, not on the phone.
 import { DurableObject } from 'cloudflare:workers';
 
-export const PRICE = {"erick": 180000, "nosimon": 160000, "cng": 550000, "tractor": 1300000, "trolley": 1650000, "jeep": 1400000, "buggy": 900000, "pickup": 4600000, "offr": 7500000, "mili": 14500000, "monst": 18000000, "sport": 25000000, "olorry": 2400000, "truck": 3800000, "truckc": 4500000, "tipper": 6200000, "army6": 8500000, "inbus": 4200000, "bdbus": 5500000, "jonaki": 12000000, "baluka": 16000000, "probal": 19000000, "megh": 22000000};
+export const PRICE = {"erick": 180000, "nosimon": 160000, "cng": 550000, "tractor": 1300000, "trolley": 1650000, "jeep": 1400000, "buggy": 900000, "pickup": 4600000, "offr": 7500000, "mili": 14500000, "monst": 18000000, "sport": 25000000, "olorry": 2400000, "truck": 3800000, "truckc": 4500000, "tipper": 6200000, "army6": 8500000, "inbus": 4200000, "bdbus": 5500000, "jonaki": 12000000, "baluka": 16000000, "probal": 19000000, "megh": 22000000, "jhor": 530000, "raja": 480000, "ghurni": 2800000, "hatch": 2200000, "ecar": 9000000, "muscle": 17000000, "lux": 32000000, "king": 38000000, "sup": 90000000, "hyper": 250000000};
 const START = 'wjeep';               // everybody's first car; it can be neither sold nor given away
 const WHO = ['man', 'arif', 'sari', 'woman'];
 const RATE = 600, BUCKET = 1_500_000;     // taka that can be earned: six hundred a second on the average, saved up to fifteen lakh
