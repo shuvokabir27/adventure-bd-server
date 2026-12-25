@@ -1,0 +1,60 @@
+// Adventure BD: one player's profile. His money, his cars and his record live here, not on the phone.
+import { DurableObject } from 'cloudflare:workers';
+
+export const PRICE = {"erick": 180000, "nosimon": 160000, "cng": 550000, "tractor": 1300000, "trolley": 1650000, "jeep": 1400000, "buggy": 900000, "pickup": 4600000, "offr": 7500000, "mili": 14500000, "monst": 18000000, "sport": 25000000, "olorry": 2400000, "truck": 3800000, "truckc": 4500000, "tipper": 6200000, "army6": 8500000, "inbus": 4200000, "bdbus": 5500000, "jonaki": 12000000, "baluka": 16000000, "probal": 19000000, "megh": 22000000};
+const START = 'wjeep';               // everybody's first car; it can be neither sold nor given away
+const WHO = ['man', 'arif', 'sari', 'woman'];
+const RATE = 600, BUCKET = 1_500_000;     // taka that can be earned: six hundred a second on the average, saved up to fifteen lakh
+const TOP = 999_999_999;
+const clean = s => String(s ?? '').normalize('NFC').replace(/[\p{Cc}\p{Cs}<>&"'`\u202a-\u202e\u2066-\u2069]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 16);
+const hex = b => [...new Uint8Array(b)].map(v => v.toString(16).padStart(2, '0')).join('');
+export const sha = async s => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+export const pidOf = async code => (await sha('adventure-bd:id:' + code)).slice(0, 16);
+export const CODE = /^[A-HJ-NP-Z2-9]{16}$/;
+const rgb = a => Array.isArray(a) && a.length === 3 && a.every(v => Number.isFinite(v) && v >= 0 && v < 256) ? a.map(v => v | 0) : undefined;
+// how a car is dressed; only what the game knows
+function look(v) {
+  if (!v || typeof v !== 'object') return {}; const o = {}; const a = rgb(v.a), b = rgb(v.b2); if (a) o.a = a; if (b) o.b2 = b;
+  if (Number.isInteger(v.nm) && v.nm >= 0 && v.nm < 14) o.nm = v.nm; if (typeof v.tx === 'string') o.tx = v.tx.replace(/[<>&"'`]/g, '').slice(0, 26);
+  if (v.cz && typeof v.cz === 'object') { const z = {}; for (const k of Object.keys(v.cz).slice(0, 14)) if (/^[a-z]{1,3}$/.test(k) && Number.isFinite(v.cz[k])) z[k] = v.cz[k]; o.cz = z; } return o;
+}
+
+export class Player extends DurableObject {
+  constructor(ctx, env) { super(ctx, env); ctx.blockConcurrencyWhile(async () => { this.P = (await ctx.storage.get('P')) || null; }); }
+  save() { return this.ctx.storage.put('P', this.P); }
+  view() { const { key, bk, bt, sq, ds, ...p } = this.P; return p; }
+  async op(pid, key, d) {
+    const now = Date.now(); let P = this.P;
+    if (d.op === 'new') {
+      if (P) return P.key === key ? { p: this.view() } : { e: 'code' };
+      const tk = 50_000 + 20 * Math.max(0, Math.min(3000, d.tk | 0));
+      this.P = { pid, key, name: clean(d.name) || 'খেলোয়াড়', who: WHO.includes(d.who) ? d.who : 'man', tk, xp: 0, t0: now, cars: { [START]: {} }, sel: START, st: { win: 0, race: 0, km: 0, hit: 0, crash: 0 }, news: [], bk: 200_000, bt: now, sq: 0 };
+      await this.save(); return { p: this.view() };
+    }
+    if (!P) return { e: 'none' }; if (P.key !== key) return { e: 'code' };
+    if (d.op === 'get') { const r = { p: this.view() }; if (P.news.length) { r.p = { ...r.p, news: P.news }; P.news = []; await this.save(); } return r; }
+    if (d.op === 'set') { if (d.name !== undefined) P.name = clean(d.name) || P.name; if (WHO.includes(d.who)) P.who = d.who; if (P.cars[d.sel]) P.sel = d.sel; await this.save(); return { p: this.view() }; }
+    if (d.op === 'sum') { // what came in and went out on the road since the last time; q counts up, so nothing is counted twice
+      const q = d.q | 0; if (q <= P.sq && q > 0) return { p: this.view() }; P.sq = q;
+      P.bk = Math.min(BUCKET, P.bk + (now - P.bt) / 1000 * RATE); P.bt = now; const up = Math.floor(Math.max(0, Math.min(P.bk, d.up | 0))), dn = Math.max(0, Math.min(1e8, d.dn | 0)); P.bk -= up;
+      P.tk = Math.max(0, Math.min(TOP, P.tk + up - dn)); P.xp += Math.round(up / 100); const s = d.st || {}; P.st.km = Math.round((P.st.km + Math.max(0, Math.min(200, +s.km || 0))) * 100) / 100; P.st.hit += Math.max(0, Math.min(50, s.hit | 0)); P.st.crash += Math.max(0, Math.min(200, s.crash | 0));
+      await this.save(); return { p: this.view(), up };
+    }
+    if (d.op === 'buy') { const c = PRICE[d.k]; if (!c) return { e: 'car' }; if (P.cars[d.k]) return { e: 'have', p: this.view() }; if (P.tk < c) return { e: 'money', p: this.view() }; P.tk -= c; P.cars[d.k] = look(d.look); P.sel = d.k; await this.save(); return { p: this.view() }; }
+    if (d.op === 'look') { if (!P.cars[d.k]) return { e: 'car' }; P.cars[d.k] = look(d.look); await this.save(); return { p: this.view() }; }
+    if (d.op === 'sell') { if (d.k === START || !P.cars[d.k] || !PRICE[d.k]) return { e: 'car' }; delete P.cars[d.k]; P.tk = Math.min(TOP, P.tk + PRICE[d.k] / 2); if (P.sel === d.k) P.sel = START; await this.save(); return { p: this.view() }; }
+    if (d.op === 'give') { // money or a car for a friend: first out of here, then in there; back again if it cannot be taken
+      const to = String(d.to || ''); if (!/^[0-9a-f]{16}$/.test(to) || to === pid) return { e: 'who' }; const g = {};
+      const day = Math.floor((now + 6 * 36e5) / 864e5); if (!P.ds || P.ds.d !== day) P.ds = { d: day, tk: 0 };
+      if (d.k) { if (d.k === START || !P.cars[d.k]) return { e: 'car' }; g.k = d.k; g.look = P.cars[d.k]; delete P.cars[d.k]; if (P.sel === d.k) P.sel = START; }
+      else { const n = d.tk | 0; if (n < 100 || n > P.tk) return { e: 'money', p: this.view() }; if (P.ds.tk + n > 1_000_000) return { e: 'day' }; g.tk = n; P.tk -= n; P.ds.tk += n; }
+      await this.save(); let r; try { r = await this.env.PLAYER.get(this.env.PLAYER.idFromName(to)).take(P.name, g); } catch { r = { e: 'net' }; }
+      if (r.e) { if (g.k) P.cars[g.k] = g.look; else { P.tk += g.tk; P.ds.tk -= g.tk; } await this.save(); return { e: r.e, p: this.view() }; } return { p: this.view(), ok: 1 };
+    }
+    return { e: 'op' };
+  }
+  note(n) { this.P.news.push(n); while (this.P.news.length > 12) this.P.news.shift(); }
+  async take(from, g) { const P = this.P; if (!P) return { e: 'who' }; if (g.k) { if (P.cars[g.k]) return { e: 'has' }; P.cars[g.k] = g.look || {}; } else P.tk = Math.min(TOP, P.tk + g.tk); this.note({ f: from, k: g.k, tk: g.tk }); await this.save(); return { ok: 1 }; }
+  // the end of a race, told by the room itself; thirty a day bring money
+  async race(place, of, sum) { const P = this.P; if (!P) return 0; const day = Math.floor((Date.now() + 6 * 36e5) / 864e5); if (!P.rd || P.rd.d !== day) P.rd = { d: day, n: 0 }; P.st.race++; if (place === 1) P.st.win++; const a = P.rd.n++ < 30 ? sum : 0; P.tk = Math.min(TOP, P.tk + a); P.xp += Math.round(a / 100); await this.save(); return a; }
+}

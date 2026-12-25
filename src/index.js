@@ -1,6 +1,8 @@
 // Adventure BD: the server of the rooms. One room is one Durable Object; it passes on
 // what each player's phone says about itself and keeps the list, the clock and the race.
 import { DurableObject } from 'cloudflare:workers';
+import { Player, pidOf, sha, CODE } from './player.js';
+export { Player };
 
 const MAX = 4;                 // players in a room
 const KEEP = 60_000;           // a place is kept this long when the net is gone
@@ -15,6 +17,7 @@ export default {
   async fetch(req, env) {
     const u = new URL(req.url);
     if (u.pathname === '/ok') return new Response('Adventure BD server: OK\n', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+    if (u.pathname === '/api') return api(req, env);
     if (u.pathname !== '/ws') return new Response('not found', { status: 404 });
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('websocket only', { status: 426 });
     if (env.LIMIT) { const { success } = await env.LIMIT.limit({ key: req.headers.get('CF-Connecting-IP') || 'x' }); if (!success) return new Response('slow down', { status: 429 }); }
@@ -27,6 +30,18 @@ export default {
     return env.ROOM.get(env.ROOM.idFromName(code)).fetch(req);
   },
 };
+
+// profiles: every call carries the secret code of the player; the public number of the profile is worked out from it
+const HEAD = { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type', 'access-control-allow-methods': 'POST', 'access-control-max-age': '86400', 'cache-control': 'no-store' };
+async function api(req, env) {
+  const out = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: HEAD });
+  if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: HEAD }); if (req.method !== 'POST') return out({ e: 'post' }, 405);
+  if (env.APILIMIT) { const { success } = await env.APILIMIT.limit({ key: req.headers.get('CF-Connecting-IP') || 'x' }); if (!success) return out({ e: 'slow' }, 429); }
+  const t = await req.text(); if (t.length > 2000) return out({ e: 'long' }, 413); let d; try { d = JSON.parse(t); } catch { return out({ e: 'json' }, 400); }
+  if (!d || typeof d !== 'object' || !CODE.test(d.code || '')) return out({ e: 'code' }, 400);
+  if (d.op === 'new' && env.LIMIT) { const { success } = await env.LIMIT.limit({ key: 'new' + (req.headers.get('CF-Connecting-IP') || 'x') }); if (!success) return out({ e: 'slow' }, 429); }
+  const pid = await pidOf(d.code), key = await sha('adventure-bd:key:' + d.code); return out(await env.PLAYER.get(env.PLAYER.idFromName(pid)).op(pid, key, d));
+}
 
 // a refusal the game can read: the socket opens and closes at once with a number
 function refuse(n, why) { const p = new WebSocketPair(); p[1].accept(); p[1].close(n, why); return new Response(null, { status: 101, webSocket: p[0] }); }
@@ -42,7 +57,7 @@ export class Room extends DurableObject {
     this.R = { code, n: 0, ps: {}, host: 0, clk: { h: 9, t: Date.now() }, race: null, bad: [] };
     await this.save(); await this.ctx.storage.setAlarm(Date.now() + KEEP); return true;
   }
-  view(p) { return { id: p.id, name: p.name, who: p.who, col: p.col, vs: p.vs || {}, gone: p.gone ? 1 : 0, s: this.last[p.id] || null }; }
+  view(p) { return { id: p.id, name: p.name, who: p.who, col: p.col, vs: p.vs || {}, pid: p.pid || '', gone: p.gone ? 1 : 0, s: this.last[p.id] || null }; }
   socks(id) { return this.ctx.getWebSockets('p' + id); }
   all(m, but) { const s = JSON.stringify(m); for (const w of this.ctx.getWebSockets()) { const a = w.deserializeAttachment(); if (!a || a.id === but || a.out) continue; try { w.send(s); } catch { } } }
 
@@ -62,7 +77,7 @@ export class Room extends DurableObject {
       const used = Object.values(R.ps).map(p => p.col); let col = 0; while (used.includes(col)) col++;
       p = R.ps[++R.n] = { id: R.n, tok, col };
     }
-    p.name = clean(q.get('name')); p.who = WHO.includes(q.get('who')) ? q.get('who') : 'man'; p.gone = 0;
+    p.name = clean(q.get('name')); p.who = WHO.includes(q.get('who')) ? q.get('who') : 'man'; p.gone = 0; p.pid = /^[0-9a-f]{16}$/.test(q.get('pid') || '') ? q.get('pid') : '';
     if (!R.ps[R.host] || R.ps[R.host].gone) R.host = p.id;
     for (const w of this.socks(p.id)) { try { w.serializeAttachment({ id: p.id, out: 1 }); w.close(4001, 'other'); } catch { } }
     const pair = new WebSocketPair(); this.ctx.acceptWebSocket(pair[1], ['p' + p.id]); pair[1].serializeAttachment({ id: p.id });
@@ -106,12 +121,19 @@ export class Room extends DurableObject {
       R.race = { by: id, x: x.x, z: x.z, sx: x.sx, sz: x.sz, sh: x.sh, tw: String(x.tw || '').slice(0, 20), n: clean4(x.n), t0: now + 9000, end: now + 15 * 60_000, on, f: [] };
       await this.save(); return this.all(['r', R.race, id]);
     }
-    if (t === 'f') { const r = R.race; if (r && now > r.t0 + 3000 && r.on.includes(id) && !r.f.some(q => q[0] === id)) { r.f.push([id, now - r.t0]); this.over(); await this.save(); this.all(['f', r.f, r.end]); } return; }
+    if (t === 'f') { const r = R.race; if (r && now > r.t0 + 3000 && r.on.includes(id) && !r.f.some(q => q[0] === id)) { r.f.push([id, now - r.t0]); this.over(); await this.save(); this.all(['f', r.f, r.end]); await this.prize(r, p, ws, now); } return; }
     if (t === 'k') { if (id === R.host && x !== id && R.ps[x]) { R.bad.push(R.ps[x].tok); for (const w of this.socks(x)) { try { w.serializeAttachment({ id: x, out: 1 }); w.close(4005, 'removed'); } catch { } } this.drop(x); await this.save(); } return; }
+    if (t === 'y') { const o = R.ps[x]; if (o) for (const w of this.socks(x)) { try { w.send(JSON.stringify(['y', id])); } catch { } } return; } // look into your profile, there is something for you
     if (t === 'q') { ws.serializeAttachment({ id, out: 1 }); this.drop(id); await this.save(); try { ws.close(1000, 'bye'); } catch { } await this.tidy(); }
   }
   /* the race is over when all who are still here have arrived; the rest get a minute after the first */
   over() { const r = this.R.race; if (!r) return; const left = r.on.filter(i => this.R.ps[i] && !r.f.some(q => q[0] === i)); if (!left.length) r.end = Date.now(); else if (r.f.length) r.end = Math.min(r.end, Date.now() + 90_000); }
+  /* the prize: by the length of the way and the place; only against others with a profile, and only if the way was really driven */
+  async prize(r, p, ws, now) {
+    const d = Math.hypot(r.x - r.sx, r.z - r.sz), n = r.f.length, of = new Set(r.on.map(i => this.R.ps[i]?.pid).filter(Boolean)).size;
+    if (!p.pid || of < 2 || d < 400 || (now - r.t0) / 1000 < d / 75) return; const sum = Math.round((300 + 200 * Math.min(8, d / 1000)) * [1, .5, .3, .2][n - 1] / 10) * 1000;
+    try { const a = await this.env.PLAYER.get(this.env.PLAYER.idFromName(p.pid)).race(n, of, sum); if (a) ws.send(JSON.stringify(['m', a, n])); } catch { }
+  }
   drop(id) { const R = this.R; if (!R.ps[id]) return; delete R.ps[id]; delete this.last[id]; this.rate.delete(id); if (R.host === id) R.host = this.heir(); if (R.race) { const n = R.race.end; this.over(); if (R.race.end !== n) this.all(['f', R.race.f, R.race.end]); } this.all(['l', id, R.host], id); }
   heir() { const L = Object.values(this.R.ps); return (L.filter(p => !p.gone).sort((a, b) => a.id - b.id)[0] || L[0] || { id: 0 }).id; }
   async tidy() { if (!this.R) return; const L = Object.values(this.R.ps); if (!L.length) { await this.ctx.storage.setAlarm(Date.now() + EMPTY); } else if (L.some(p => p.gone)) await this.ctx.storage.setAlarm(Date.now() + KEEP + 500); }
