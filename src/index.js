@@ -42,7 +42,7 @@ export class Room extends DurableObject {
     this.R = { code, n: 0, ps: {}, host: 0, clk: { h: 9, t: Date.now() }, race: null, bad: [] };
     await this.save(); await this.ctx.storage.setAlarm(Date.now() + KEEP); return true;
   }
-  view(p) { return { id: p.id, name: p.name, who: p.who, col: p.col, v: p.v || null, gone: p.gone ? 1 : 0, s: this.last[p.id] || null }; }
+  view(p) { return { id: p.id, name: p.name, who: p.who, col: p.col, vs: p.vs || {}, gone: p.gone ? 1 : 0, s: this.last[p.id] || null }; }
   socks(id) { return this.ctx.getWebSockets('p' + id); }
   all(m, but) { const s = JSON.stringify(m); for (const w of this.ctx.getWebSockets()) { const a = w.deserializeAttachment(); if (!a || a.id === but || a.out) continue; try { w.send(s); } catch { } } }
 
@@ -50,6 +50,7 @@ export class Room extends DurableObject {
     const q = new URL(req.url).searchParams, R = this.R;
     if (!R) return refuse(4004, 'no room');
     const tok = String(q.get('tok') || '').slice(0, 40);
+    if (q.get('pv') !== '2') return refuse(4006, 'old game');
     if (!/^[a-z0-9]{12,40}$/i.test(tok)) return refuse(4000, 'bad');
     if (R.bad.includes(tok)) return refuse(4005, 'removed');
     let p = Object.values(R.ps).find(p => p.tok === tok), back = !!p;
@@ -73,7 +74,7 @@ export class Room extends DurableObject {
 
   async webSocketMessage(ws, m) {
     const a = ws.deserializeAttachment(), R = this.R; if (!a || a.out || !R) return;
-    const id = a.id, p = R.ps[id]; if (!p || typeof m !== 'string' || m.length > 900) return;
+    const id = a.id, p = R.ps[id]; if (!p || typeof m !== 'string' || m.length > (m.startsWith('["z"') ? 16000 : 900)) return;
     // no more than thirty a second from one phone
     const now = Date.now(), k = this.rate.get(id) || { t: now, n: 0 }; if (now - k.t > 1000) { k.t = now; k.n = 0; } if (++k.n > 30) return; this.rate.set(id, k);
     let d; try { d = JSON.parse(m); } catch { return; } if (!Array.isArray(d)) return;
@@ -83,8 +84,15 @@ export class Room extends DurableObject {
       const o = ['s', id, ...d.slice(1)]; this.last[id] = o.slice(2); return this.all(o, id);
     }
     if (t === 'p') return ws.send(JSON.stringify(['p', x, now]));
-    if (t === 'v') { // his vehicle and where it stands
-      if (x !== null && (typeof x !== 'object' || JSON.stringify(x).length > 600)) return; p.v = x; await this.save(); return this.all(['v', id, x], id);
+    if (t === 'z') return x && typeof x === 'object' ? this.all(['z', id, x], id) : undefined; // the scene round an accident
+    if (t === 'v') { // one of his cars, by its number: what it is and where it stands; three at most
+      const v = d[2]; if (!num(x, 1, 1e6) || v !== null && (typeof v !== 'object' || JSON.stringify(v).length > 700)) return;
+      const n = x | 0, vs = p.vs = p.vs || {}; if (v === null) delete vs[n]; else { vs[n] = v; const k = Object.keys(vs).map(Number).sort((a, b) => a - b); while (k.length > 3) { const o = k.shift(); delete vs[o]; this.all(['v', id, o, null], id); } }
+      await this.save(); return this.all(['v', id, n, v], id);
+    }
+    if (t === 't') { // taking a friend's car that stands there unlocked: the first to ask gets it
+      const o = R.ps[x], n = d[2] | 0, v = o && x !== id && o.vs && o.vs[n]; if (!v || !v.at || v.lk || v.dd || v.tb) return;
+      delete o.vs[n]; await this.save(); return this.all(['t', id, x, n]);
     }
     if (t === 'n') { if (WHO.includes(x)) { p.who = x; await this.save(); this.all(['n', id, x], id); } return; }
     if (t === 'e') { if (num(x, 0, 20)) this.all(['e', id, x | 0], id); return; }
