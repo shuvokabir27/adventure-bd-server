@@ -22,7 +22,7 @@ function look(v) {
 export class Player extends DurableObject {
   constructor(ctx, env) { super(ctx, env); ctx.blockConcurrencyWhile(async () => { this.P = (await ctx.storage.get('P')) || null; }); }
   save() { return this.ctx.storage.put('P', this.P); }
-  view() { const { key, bk, bt, sq, ds, ...p } = this.P; return p; }
+  view() { const { key, bk, bt, sq, ds, hold, ls, sw, ...p } = this.P; return p; }
   async op(pid, key, d) {
     const now = Date.now(); let P = this.P;
     if (d.op === 'new') {
@@ -42,11 +42,11 @@ export class Player extends DurableObject {
     }
     if (d.op === 'buy') { const c = PRICE[d.k]; if (!c) return { e: 'car' }; if (P.cars[d.k]) return { e: 'have', p: this.view() }; if (P.tk < c) return { e: 'money', p: this.view() }; P.tk -= c; P.cars[d.k] = look(d.look); P.sel = d.k; await this.save(); return { p: this.view() }; }
     if (d.op === 'look') { if (!P.cars[d.k]) return { e: 'car' }; P.cars[d.k] = look(d.look); await this.save(); return { p: this.view() }; }
-    if (d.op === 'sell') { if (d.k === START || !P.cars[d.k] || !PRICE[d.k]) return { e: 'car' }; delete P.cars[d.k]; P.tk = Math.min(TOP, P.tk + PRICE[d.k] / 2); if (P.sel === d.k) P.sel = START; await this.save(); return { p: this.view() }; }
+    if (d.op === 'sell') { if (d.k === START || !P.cars[d.k] || !PRICE[d.k]) return { e: 'car' }; if (this.held(d.k)) return { e: 'hot' }; delete P.cars[d.k]; P.tk = Math.min(TOP, P.tk + PRICE[d.k] / 2); if (P.sel === d.k) P.sel = START; await this.save(); return { p: this.view() }; }
     if (d.op === 'give') { // money or a car for a friend: first out of here, then in there; back again if it cannot be taken
       const to = String(d.to || ''); if (!/^[0-9a-f]{16}$/.test(to) || to === pid) return { e: 'who' }; const g = {};
       const day = Math.floor((now + 6 * 36e5) / 864e5); if (!P.ds || P.ds.d !== day) P.ds = { d: day, tk: 0 };
-      if (d.k) { if (d.k === START || !P.cars[d.k]) return { e: 'car' }; g.k = d.k; g.look = P.cars[d.k]; delete P.cars[d.k]; if (P.sel === d.k) P.sel = START; }
+      if (d.k) { if (d.k === START || !P.cars[d.k]) return { e: 'car' }; if (this.held(d.k)) return { e: 'hot' }; g.k = d.k; g.look = P.cars[d.k]; delete P.cars[d.k]; if (P.sel === d.k) P.sel = START; }
       else { const n = d.tk | 0; if (n < 100 || n > P.tk) return { e: 'money', p: this.view() }; if (P.ds.tk + n > 1_000_000) return { e: 'day' }; g.tk = n; P.tk -= n; P.ds.tk += n; }
       await this.save(); let r; try { r = await this.env.PLAYER.get(this.env.PLAYER.idFromName(to)).take(P.name, g); } catch { r = { e: 'net' }; }
       if (r.e) { if (g.k) P.cars[g.k] = g.look; else { P.tk += g.tk; P.ds.tk -= g.tk; } await this.save(); return { e: r.e, p: this.view() }; } return { p: this.view(), ok: 1 };
@@ -55,6 +55,19 @@ export class Player extends DurableObject {
   }
   note(n) { this.P.news.push(n); while (this.P.news.length > 12) this.P.news.shift(); }
   async take(from, g) { const P = this.P; if (!P) return { e: 'who' }; if (g.k) { if (P.cars[g.k]) return { e: 'has' }; P.cars[g.k] = g.look || {}; } else P.tk = Math.min(TOP, P.tk + g.tk); this.note({ f: from, k: g.k, tk: g.tk }); await this.save(); return { ok: 1 }; }
+  // ---- theft, told by the room alone. While a car is being stolen it can be neither sold nor given away
+  held(k) { return (this.P.hold?.[k] || 0) > Date.now(); }
+  day() { return Math.floor((Date.now() + 6 * 36e5) / 864e5); }
+  tally(f) { const d = this.day(); if (!this.P[f] || this.P[f].d !== d) this.P[f] = { d, n: 0, tk: 0 }; return this.P[f]; }
+  async hold(k) { const P = this.P; if (!P) return { e: 'who' }; if (k === START || !P.cars[k] || !Object.hasOwn(PRICE, k)) return { e: 'car' }; if (this.held(k)) return { e: 'hot' }; if (this.tally('ls').n >= 2) return { e: 'safe' }; P.hold = { ...(P.hold || {}), [k]: Date.now() + 12 * 60_000 }; await this.save(); return { ok: 1, look: P.cars[k] }; }
+  async free(k) { if (this.P?.hold) { delete this.P.hold[k]; await this.save(); } }
+  async may() { return !!this.P && this.tally('sw').n < 3; } // three stolen cars a day at the most
+  // the thief got home with it: the car goes, the insurance pays half of its price, twenty lakh a day at the most
+  async lose(k) { const P = this.P; if (!P || !P.cars[k] || k === START) return { e: 'car' }; const look = P.cars[k], t = this.tally('ls'), tk = Math.max(0, Math.min(PRICE[k] / 2, 2_000_000 - t.tk)); delete P.cars[k]; if (P.hold) delete P.hold[k]; if (P.sel === k) P.sel = START; t.n++; t.tk += tk; P.tk = Math.min(TOP, P.tk + tk); await this.save(); return { look, tk }; }
+  // he has such a car already: then it brings half its price, ten lakh at the most
+  async loot(k, look) { const P = this.P; if (!P) return { e: 'who' }; this.tally('sw').n++; let tk = 0; if (P.cars[k]) { tk = Math.min(PRICE[k] / 2, 1_000_000); P.tk = Math.min(TOP, P.tk + tk); } else P.cars[k] = look || {}; P.xp += 50; await this.save(); return { tk }; }
+  async fine(n) { const P = this.P; if (!P) return 0; const a = Math.min(P.tk, n); P.tk -= a; await this.save(); return a; }
+  async pay(n) { const P = this.P; if (!P || !n) return; P.tk = Math.min(TOP, P.tk + n); await this.save(); }
   // the end of a race, told by the room itself; thirty a day bring money
   async race(place, of, sum) { const P = this.P; if (!P) return 0; const day = Math.floor((Date.now() + 6 * 36e5) / 864e5); if (!P.rd || P.rd.d !== day) P.rd = { d: day, n: 0 }; P.st.race++; if (place === 1) P.st.win++; const a = P.rd.n++ < 30 ? sum : 0; P.tk = Math.min(TOP, P.tk + a); P.xp += Math.round(a / 100); await this.save(); return a; }
 }

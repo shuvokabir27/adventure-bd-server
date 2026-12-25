@@ -54,7 +54,7 @@ export class Room extends DurableObject {
   save() { return this.ctx.storage.put('R', this.R); }
   async open(code) {
     if (this.R) return false;
-    this.R = { code, n: 0, ps: {}, host: 0, clk: { h: 9, t: Date.now() }, race: null, bad: [] };
+    this.R = { code, n: 0, ps: {}, host: 0, clk: { h: 9, t: Date.now() }, race: null, bad: [], th: {}, im: {} };
     await this.save(); await this.ctx.storage.setAlarm(Date.now() + KEEP); return true;
   }
   view(p) { return { id: p.id, name: p.name, who: p.who, col: p.col, vs: p.vs || {}, pid: p.pid || '', gone: p.gone ? 1 : 0, s: this.last[p.id] || null }; }
@@ -82,7 +82,7 @@ export class Room extends DurableObject {
     for (const w of this.socks(p.id)) { try { w.serializeAttachment({ id: p.id, out: 1 }); w.close(4001, 'other'); } catch { } }
     const pair = new WebSocketPair(); this.ctx.acceptWebSocket(pair[1], ['p' + p.id]); pair[1].serializeAttachment({ id: p.id });
     await this.save();
-    pair[1].send(JSON.stringify(['w', { id: p.id, code: R.code, host: R.host, now: Date.now(), clk: R.clk, race: R.race, max: MAX, ps: Object.values(R.ps).filter(o => o.id !== p.id).map(o => this.view(o)) }]));
+    pair[1].send(JSON.stringify(['w', { id: p.id, code: R.code, host: R.host, now: Date.now(), clk: R.clk, race: R.race, nt: R.nt ? 1 : 0, th: Object.entries(R.th || {}).filter(([, q]) => q.end).map(([i, q]) => [+i, q.of, q.k, q.end, q.t]), max: MAX, ps: Object.values(R.ps).filter(o => o.id !== p.id).map(o => this.view(o)) }]));
     this.all([back ? 'b' : 'j', this.view(p), R.host], p.id);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
@@ -96,7 +96,7 @@ export class Room extends DurableObject {
     const [t, x] = d;
     if (t === 's') { // where he is
       if (d.length > 24 || !d.slice(1).every(v => v === null || typeof v === 'number' && isFinite(v) || typeof v === 'string' && v.length < 40 || Array.isArray(v) && v.length < 12 && v.every(q => typeof q === 'number' && isFinite(q)))) return;
-      const o = ['s', id, ...d.slice(1)]; this.last[id] = o.slice(2); return this.all(o, id);
+      const o = ['s', id, ...d.slice(1)]; this.last[id] = o.slice(2); { const r = R.th?.[id]; if (r && r.end && !r.fr) { const q = this.pos(id), g = GARAGE[q.tw]; if (g && Math.hypot(q.x - g[0], q.z - g[1]) > 780) { r.fr = 1; this.ctx.waitUntil(this.save()); } } } return this.all(o, id);
     }
     if (t === 'p') return ws.send(JSON.stringify(['p', x, now]));
     if (t === 'z') return x && typeof x === 'object' ? this.all(['z', id, x], id) : undefined; // the scene round an accident
@@ -106,7 +106,7 @@ export class Room extends DurableObject {
       await this.save(); return this.all(['v', id, n, v], id);
     }
     if (t === 't') { // taking a friend's car that stands there unlocked: the first to ask gets it
-      const o = R.ps[x], n = d[2] | 0, v = o && x !== id && o.vs && o.vs[n]; if (!v || !v.at || v.lk || v.dd || v.tb) return;
+      const o = R.ps[x], n = d[2] | 0, v = o && x !== id && o.vs && o.vs[n]; if (!v || !v.at || v.lk || v.dd || v.tb || v.th) return;
       delete o.vs[n]; await this.save(); return this.all(['t', id, x, n]);
     }
     if (t === 'n') { if (WHO.includes(x)) { p.who = x; await this.save(); this.all(['n', id, x], id); } return; }
@@ -124,6 +124,7 @@ export class Room extends DurableObject {
     if (t === 'f') { const r = R.race; if (r && now > r.t0 + 3000 && r.on.includes(id) && !r.f.some(q => q[0] === id)) { r.f.push([id, now - r.t0]); this.over(); await this.save(); this.all(['f', r.f, r.end]); await this.prize(r, p, ws, now); } return; }
     if (t === 'k') { if (id === R.host && x !== id && R.ps[x]) { R.bad.push(R.ps[x].tok); for (const w of this.socks(x)) { try { w.serializeAttachment({ id: x, out: 1 }); w.close(4005, 'removed'); } catch { } } this.drop(x); await this.save(); } return; }
     if (t === 'y') { const o = R.ps[x]; if (o) for (const w of this.socks(x)) { try { w.send(JSON.stringify(['y', id])); } catch { } } return; } // look into your profile, there is something for you
+    if (t === 'h') return this.theft(id, p, d, now);
     if (t === 'q') { ws.serializeAttachment({ id, out: 1 }); this.drop(id); await this.save(); try { ws.close(1000, 'bye'); } catch { } await this.tidy(); }
   }
   /* the race is over when all who are still here have arrived; the rest get a minute after the first */
@@ -134,9 +135,41 @@ export class Room extends DurableObject {
     if (!p.pid || of < 2 || d < 400 || (now - r.t0) / 1000 < d / 75) return; const sum = Math.round((300 + 200 * Math.min(8, d / 1000)) * [1, .5, .3, .2][n - 1] / 10) * 1000;
     try { const a = await this.env.PLAYER.get(this.env.PLAYER.idFromName(p.pid)).race(n, of, sum); if (a) ws.send(JSON.stringify(['m', a, n])); } catch { }
   }
-  drop(id) { const R = this.R; if (!R.ps[id]) return; delete R.ps[id]; delete this.last[id]; this.rate.delete(id); if (R.host === id) R.host = this.heir(); if (R.race) { const n = R.race.end; this.over(); if (R.race.end !== n) this.all(['f', R.race.f, R.race.end]); } this.all(['l', id, R.host], id); }
+  /* ---- cars that are stolen: the room says who may, how long it takes and how it ends ---- */
+  pl(pid) { return this.env.PLAYER.get(this.env.PLAYER.idFromName(pid)); }
+  pos(id) { const s = this.last[id]; return s ? { tw: s[2], x: s[3], z: s[5], m: s[1] } : null; }
+  /* the stolen car itself: under its thief, or where he left it */
+  loot(by) { const p = this.pos(by), v = Object.values(this.R.ps[by]?.vs || {}).find(v => v && v.th); if (v && Array.isArray(v.at)) return { tw: p?.tw, x: v.at[0], z: v.at[2] }; return p; }
+  one(id, m) { const s = JSON.stringify(m); for (const w of this.socks(id)) { try { w.send(s); } catch { } } }
+  async theft(id, p, d, now) {
+    const R = this.R, [, a, of, n0] = d; R.th = R.th || {}; R.im = R.im || {}; this.br = this.br || new Map();
+    if (a === 'o') { if (id === R.host) { R.nt = of ? 0 : 1; await this.save(); this.all(['h', 'o', R.nt]); } return; }
+    if (a === 'x') { if (this.br.delete(id)) this.all(['h', 'x', id]); return; }
+    if (a === 'b' || a === 's') {
+      const o = R.ps[of], n = n0 | 0, v = o && of !== id && o.vs && o.vs[n], no = e => this.one(id, ['h', 'n', e]); if (!v || !v.at || v.dd || v.tb || o.gone) return no('gone');
+      if (R.nt) return no('off'); if (!p.pid || !o.pid || p.pid === o.pid) return no('pid'); if (v.th || v.bo || v.k === 'wjeep') return no('car'); if (R.th[id]) return no('one'); if ((R.im[o.pid + v.k] || 0) > now) return no('im');
+      const me = this.pos(id); if (!me || !this.pos(of) || me.tw !== this.pos(of).tw || Math.hypot(me.x - v.at[0], me.z - v.at[2]) > 12) return no('far');
+      if (a === 'b') { if (!v.lk) return; this.br.set(id, { of, n, t: now }); return this.all(['h', 'b', id, of, n]); }
+      if (v.lk) { const b = this.br.get(id); if (!b || b.of !== of || b.n !== n || now - b.t < 10_000) return no('lk'); } this.br.delete(id);
+      R.th[id] = { of, k: v.k, t: now }; let r = { e: 'net' }; try { r = await this.pl(p.pid).may() ? await this.pl(o.pid).hold(v.k) : { e: 'much' }; } catch { }
+      if (r.e || !o.vs[n]) { if (!r.e) await this.pl(o.pid).free(v.k); delete R.th[id]; return no(r.e || 'gone'); }
+      delete o.vs[n]; R.th[id] = { of, k: v.k, t: now, end: now + 600_000, op: o.pid, bp: p.pid }; await this.save(); await this.tidy(); return this.all(['h', 's', id, of, n, v.k, now + 600_000, now]);
+    }
+    if (a === 'g') { const r = R.th[id], q = this.loot(id), g = q && GARAGE[q.tw]; if (r && r.end && r.fr && now < r.end && now - r.t >= 60_000 && g && Math.hypot(q.x - g[0], q.z - g[1]) < 60) await this.settle(id, 'won'); return; }
+    if (a === 'c') { const r = R.th[of], q = this.pos(id), c = this.loot(of); if (r && r.of === id && r.end && now - r.t > 4000 && q && c && q.tw === c.tw && Math.hypot(q.x - c.x, q.z - c.z) < 32) await this.settle(of, 'caught'); return; }
+    if (a === 'w') { const r = R.th[id]; if (r && r.end) await this.settle(id, 'wreck'); }
+  }
+  async settle(by, how) {
+    const R = this.R, r = R.th && R.th[by]; if (!r || !r.end) return; delete R.th[by]; R.im[r.op + r.k] = Date.now() + 600_000; let x = 0, y = 0;
+    try {
+      if (how === 'won') { const l = await this.pl(r.op).lose(r.k); if (l.e) how = 'none'; else { y = l.tk; x = (await this.pl(r.bp).loot(r.k, l.look)).tk; } }
+      else { await this.pl(r.op).free(r.k); if (how === 'caught') { x = await this.pl(r.bp).fine(50_000); await this.pl(r.op).pay(x); } }
+    } catch { }
+    await this.save(); this.all(['h', 'e', by, r.of, r.k, how, x, y]);
+  }
+  drop(id) { const R = this.R; if (!R.ps[id]) return; this.br?.delete(id); for (const [b, r] of Object.entries(R.th || {})) if (+b === id || r.of === id) this.ctx.waitUntil(this.settle(+b, 'left')); delete R.ps[id]; delete this.last[id]; this.rate.delete(id); if (R.host === id) R.host = this.heir(); if (R.race) { const n = R.race.end; this.over(); if (R.race.end !== n) this.all(['f', R.race.f, R.race.end]); } this.all(['l', id, R.host], id); }
   heir() { const L = Object.values(this.R.ps); return (L.filter(p => !p.gone).sort((a, b) => a.id - b.id)[0] || L[0] || { id: 0 }).id; }
-  async tidy() { if (!this.R) return; const L = Object.values(this.R.ps); if (!L.length) { await this.ctx.storage.setAlarm(Date.now() + EMPTY); } else if (L.some(p => p.gone)) await this.ctx.storage.setAlarm(Date.now() + KEEP + 500); }
+  async tidy() { if (!this.R) return; const L = Object.values(this.R.ps), T = Object.values(this.R.th || {}).map(r => r.end + 200).filter(Boolean); if (!L.length) T.push(Date.now() + EMPTY); else if (L.some(p => p.gone)) T.push(Date.now() + KEEP + 500); if (T.length) await this.ctx.storage.setAlarm(Math.max(Date.now() + 200, Math.min(...T))); }
   async webSocketClose(ws, code) { try { ws.close(code >= 3000 || code === 1000 ? code : 1000); } catch { } await this.away(ws); }
   async webSocketError(ws) { await this.away(ws); }
   async away(ws) {
@@ -145,11 +178,13 @@ export class Room extends DurableObject {
     R.ps[a.id].gone = Date.now(); if (R.host === a.id) R.host = this.heir(); await this.save(); this.all(['a', a.id, R.host], a.id); await this.tidy();
   }
   async alarm() {
-    if (!this.R) return; const now = Date.now(); let ch = false;
+    if (!this.R) return; const now = Date.now(); let ch = false; for (const [b, r] of Object.entries(this.R.th || {})) if (!r.end || now >= r.end) { if (r.end) await this.settle(+b, 'time'); else delete this.R.th[b]; }
     for (const p of Object.values(this.R.ps)) if (p.gone && now - p.gone >= KEEP) { this.drop(p.id); ch = true; }
     const L = Object.values(this.R.ps);
     if (!L.length) { if (ch) { await this.save(); await this.ctx.storage.setAlarm(now + EMPTY); } else { this.R = null; await this.ctx.storage.deleteAll(); } return; }
     if (ch) await this.save(); await this.tidy();
   }
 }
+// where the garages are, by the name of the map
+const GARAGE = { now: [50, -179.5], mod: [50, -179.5], kalapara: [-1874.31, -3666.98] };
 const clean4 = s => String(s ?? '').replace(/[\p{Cc}\p{Cs}<>&"'`]/gu, '').slice(0, 40);
