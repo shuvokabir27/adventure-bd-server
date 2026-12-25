@@ -111,7 +111,7 @@ export class Room extends DurableObject {
     }
     if (t === 'n') { if (WHO.includes(x)) { p.who = x; await this.save(); this.all(['n', id, x], id); } return; }
     if (t === 'e') { if (num(x, 0, 20)) this.all(['e', id, x | 0], id); return; }
-    if (t === 'g') { if (x && num(x.x, -1e6, 1e6) && num(x.z, -1e6, 1e6)) this.all(['g', id, { x: x.x, z: x.z, k: String(x.k || '').slice(0, 24), n: clean4(x.n), tw: String(x.tw || '').slice(0, 20) }], id); return; }
+    if (t === 'g') { if (x && num(x.x, -1e6, 1e6) && num(x.z, -1e6, 1e6)) this.all(['g', id, { x: x.x, z: x.z, k: String(x.k || '').slice(0, 24), n: clean4(x.n), tw: String(x.tw || '').slice(0, 20), w: x.w ? 1 : undefined }], id); return; }
     if (t === 'c') { if (num(x, 0, 24)) { R.clk = { h: x, t: now }; await this.save(); this.all(['c', R.clk, id]); } return; }
     if (t === 'r') { // a race: everyone starts by the same clock
       if (x === null) { if (R.race && (id === R.race.by || id === R.host)) { R.race = null; await this.save(); this.all(['r', null, id]); } return; }
