@@ -20,7 +20,7 @@ export class Admin extends DurableObject {
   // what the game may know
   shop() {
     const now = Date.now(), S = this.S, o = {}; for (const [k, f] of Object.entries(S.off)) if (!f.until || f.until > now) o[k] = { t: f.t, p: f.p, b: f.b, u: f.until || 0 };
-    return { v: S.v, now, p: S.base, o, m: S.msg && (!S.msg.until || S.msg.until > now) ? { id: S.msg.id, t: S.msg.t } : null };
+    return { v: S.v, now, p: S.base, o, j: S.job && (!S.job.u || S.job.u > now) ? S.job : null, m: S.msg && (!S.msg.until || S.msg.until > now) ? { id: S.msg.id, t: S.msg.t } : null };
   }
   async keep() { this.S.v++; await this.ctx.storage.put('S', this.S); const t = JSON.stringify(this.shop()); for (const w of this.ctx.getWebSockets()) try { w.send(t); } catch { } }
   /* the open games listen here: a new price is told to them the moment it is set. They sleep on the line and cost nothing */
@@ -62,6 +62,10 @@ export class Admin extends DurableObject {
       if (!ks.length) return { e: 'bad' }; const pc = +d.pc; if (d.p !== undefined ? !okp(d.p) || d.p < 1000 : !d.re && !(pc >= -99 && pc <= 1000 && pc)) return { e: 'price' };
       for (const k of ks) { if (d.re) delete S.base[k]; else S.base[k] = Math.max(1000, Math.min(MAXP, d.p !== undefined ? d.p : Math.round(base(k) * (1 + pc / 100) / 1000) * 1000)); if (S.base[k] === PRICE[k]) delete S.base[k]; const f = S.off[k]; if (f) { if (f.t === 'price' && f.p >= base(k)) delete S.off[k]; else f.b = base(k); } }
       this.log(words(d.w, 120) || 'দাম বদল'); await this.keep(); return { s: this.full() };
+    }
+    if (d.op === 'job') { // what work brings today: once, one and a half times, twice
+      if (![1, 1.5, 2].includes(d.x)) return { e: 'bad' }; const u = d.until ? Math.floor(+d.until) : 0; if (d.until && !(u > now + 60_000 && u < now + 400 * DAY)) return { e: 'time' };
+      S.job = d.x === 1 ? null : { x: d.x, u }; this.log(words(d.w, 120) || 'কাজের টাকা'); await this.keep(); return { s: this.full() };
     }
     if (d.op === 'say') { if (!words(d.say, 160)) return { e: 'bad' }; say(d.say); this.log('সবাইকে: ' + S.msg.t.slice(0, 60)); await this.keep(); return { s: this.full() }; }
     if (d.op === 'hush') { if (S.msg) S.msg.until = 1; await this.keep(); return { s: this.full() }; }
