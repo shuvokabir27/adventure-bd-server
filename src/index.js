@@ -1,8 +1,9 @@
 // Adventure BD: the server of the rooms. One room is one Durable Object; it passes on
 // what each player's phone says about itself and keeps the list, the clock and the race.
 import { DurableObject } from 'cloudflare:workers';
-import { Player, pidOf, sha, CODE } from './player.js';
-export { Player };
+import { Player, PRICE, pidOf, sha, CODE } from './player.js';
+import { Admin, admin, shop, shopReply, cost } from './admin.js';
+export { Player, Admin };
 
 const MAX = 4;                 // players in a room
 const KEEP = 60_000;           // a place is kept this long when the net is gone
@@ -18,6 +19,8 @@ export default {
     const u = new URL(req.url);
     if (u.pathname === '/ok') return new Response('Adventure BD server: OK\n', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     if (u.pathname === '/api') return api(req, env);
+    if (u.pathname === '/shop') return shopReply(env);
+    if (u.pathname === '/admin' || u.pathname.startsWith('/admin/')) return admin(req, env, u);
     if (u.pathname !== '/ws') return new Response('not found', { status: 404 });
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('websocket only', { status: 426 });
     if (env.LIMIT) { const { success } = await env.LIMIT.limit({ key: req.headers.get('CF-Connecting-IP') || 'x' }); if (!success) return new Response('slow down', { status: 429 }); }
@@ -40,7 +43,10 @@ async function api(req, env) {
   const t = await req.text(); if (t.length > 2000) return out({ e: 'long' }, 413); let d; try { d = JSON.parse(t); } catch { return out({ e: 'json' }, 400); }
   if (!d || typeof d !== 'object' || !CODE.test(d.code || '')) return out({ e: 'code' }, 400);
   if (d.op === 'new' && env.LIMIT) { const { success } = await env.LIMIT.limit({ key: 'new' + (req.headers.get('CF-Connecting-IP') || 'x') }); if (!success) return out({ e: 'slow' }, 429); }
-  const pid = await pidOf(d.code), key = await sha('adventure-bd:key:' + d.code); return out(await env.PLAYER.get(env.PLAYER.idFromName(pid)).op(pid, key, d));
+  const pid = await pidOf(d.code), key = await sha('adventure-bd:key:' + d.code); 
+  /* a car is sold at the price of this very moment, and never dearer than the buyer has seen */
+  let c; const s = await shop(env, d.op === 'buy').catch(() => null); if (d.op === 'buy') { if (!s) return out({ e: 'net' }); c = cost(s, d.k); if (c !== undefined && c > (Number.isFinite(d.pr) ? d.pr : PRICE[d.k])) return out({ e: 'price', shop: s }); }
+  return out({ ...(await env.PLAYER.get(env.PLAYER.idFromName(pid)).op(pid, key, d, c)), sv: s?.v });
 }
 
 // a refusal the game can read: the socket opens and closes at once with a number
