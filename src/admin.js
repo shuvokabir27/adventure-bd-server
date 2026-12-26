@@ -22,7 +22,12 @@ export class Admin extends DurableObject {
     const now = Date.now(), S = this.S, o = {}; for (const [k, f] of Object.entries(S.off)) if (!f.until || f.until > now) o[k] = { t: f.t, p: f.p, b: f.b, u: f.until || 0 };
     return { v: S.v, now, p: S.base, o, m: S.msg && (!S.msg.until || S.msg.until > now) ? { id: S.msg.id, t: S.msg.t } : null };
   }
-  keep() { this.S.v++; return this.ctx.storage.put('S', this.S); }
+  async keep() { this.S.v++; await this.ctx.storage.put('S', this.S); const t = JSON.stringify(this.shop()); for (const w of this.ctx.getWebSockets()) try { w.send(t); } catch { } }
+  /* the open games listen here: a new price is told to them the moment it is set. They sleep on the line and cost nothing */
+  async fetch() { const p = new WebSocketPair(); this.ctx.acceptWebSocket(p[1]); this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('p', 'q')); p[1].send(JSON.stringify(this.shop())); return new Response(null, { status: 101, webSocket: p[0] }); }
+  webSocketMessage(w) { try { w.close(1008, 'only listening'); } catch { } }
+  webSocketClose(w) { try { w.close(); } catch { } }
+  webSocketError() { }
   auth() { return this.ctx.storage.put('A', this.A); }
   log(t) { this.S.log.unshift({ t: Date.now(), w: t }); this.S.log.length = Math.min(this.S.log.length, 40); }
   /* too many wrong tries: this address waits a quarter of an hour, and after very many everybody does */
@@ -67,8 +72,13 @@ export class Admin extends DurableObject {
 const desk = env => env.ADMIN.get(env.ADMIN.idFromName('desk'));
 /* the list of prices; each machine remembers it for a few seconds. A sale always asks anew */
 let mem = null, at = 0;
-export async function shop(env, fresh) { if (fresh || !mem || Date.now() - at > 15_000) { mem = await desk(env).shop(); at = Date.now(); } return mem; }
+export async function shop(env, fresh) { if (fresh || !mem || Date.now() - at > 3_000) { mem = await desk(env).shop(); at = Date.now(); } return mem; }
 export const cost = (s, k) => { if (!has(k)) return undefined; const o = s.o[k]; if (o && (!o.u || o.u > Date.now()) && o.t !== 'use') return o.t === 'free' ? 0 : o.p; return s.p[k] ?? PRICE[k]; };
+export async function live(req, env) {
+  if (req.headers.get('upgrade') !== 'websocket') return new Response('websocket only', { status: 426 });
+  if (env.APILIMIT) { const { success } = await env.APILIMIT.limit({ key: 'live' + (req.headers.get('CF-Connecting-IP') || 'x') }); if (!success) return new Response('slow down', { status: 429 }); }
+  return desk(env).fetch(req);
+}
 export async function shopReply(env) { return new Response(JSON.stringify(await shop(env)), { headers: { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'no-store' } }); }
 
 export async function admin(req, env, u) {

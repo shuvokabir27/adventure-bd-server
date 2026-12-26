@@ -2,7 +2,7 @@
 // what each player's phone says about itself and keeps the list, the clock and the race.
 import { DurableObject } from 'cloudflare:workers';
 import { Player, PRICE, pidOf, sha, CODE } from './player.js';
-import { Admin, admin, shop, shopReply, cost } from './admin.js';
+import { Admin, admin, shop, shopReply, cost, live } from './admin.js';
 export { Player, Admin };
 
 const MAX = 4;                 // players in a room
@@ -20,6 +20,7 @@ export default {
     if (u.pathname === '/ok') return new Response('Adventure BD server: OK\n', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     if (u.pathname === '/api') return api(req, env);
     if (u.pathname === '/shop') return shopReply(env);
+    if (u.pathname === '/live') return live(req, env);
     if (u.pathname === '/admin' || u.pathname.startsWith('/admin/')) return admin(req, env, u);
     if (u.pathname !== '/ws') return new Response('not found', { status: 404 });
     if (req.headers.get('Upgrade') !== 'websocket') return new Response('websocket only', { status: 426 });
