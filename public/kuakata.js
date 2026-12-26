@@ -1636,9 +1636,11 @@ const SHOP={k:'',S:[],
 /* ================= the prices of the day: the owner of the game sets them on his page, the server tells them. Offers, free cars, and a word to everybody ================= */
 const OFF={d:null,sk:0,at:-1,bz:0,tx:new Map(),n0:0,us:null,ul:{},
  url(){return PF.url().replace(/api$/,'shop')},
- load(){try{const q=JSON.parse(localStorage.getItem('kkShop')||'null');if(q&&q.p&&q.o)this.set(q,1)}catch(e){}this.get()},
+ load(){try{const q=JSON.parse(localStorage.getItem('kkShop')||'null');if(q&&q.p&&q.o){this.set(q,1);this.home()}}catch(e){}this.get()},
  set(q,old){if(!q||typeof q.p!=='object'||typeof q.o!=='object')return;if(!old)this.sk=q.now-Date.now();const a=this.d&&this.d.v;this.d=q;if(!old){try{localStorage.setItem('kkShop',JSON.stringify(q))}catch(e){}if(a!==q.v)this.gone()}},
- async get(){if(this.bz||!NET.url()||NET.csp)return;this.bz=1;this.at=T;const a=new AbortController(),t=setTimeout(()=>a.abort(),9000);try{const r=await fetch(this.url(),{signal:a.signal});if(r.ok)this.set(await r.json())}catch(e){}clearTimeout(t);this.bz=0},
+ async get(){if(this.bz||!NET.url()||NET.csp)return;this.bz=1;this.at=T;const a=new AbortController(),t=setTimeout(()=>a.abort(),9000);try{const r=await fetch(this.url(),{signal:a.signal});if(r.ok){this.set(await r.json());this.ok=1}else this.ok=0}catch(e){this.ok=0}clearTimeout(t);this.bz=0;this.home()},
+ /* on the title page, in place of the line under the name */
+ home(){const e=document.querySelector('#home>div:first-child p');if(!e)return;if(this.h0===undefined)this.h0=e.textContent;const L=this.list(),m=this.d&&this.d.m,x=max(0,...L.map(k=>this.pct(k))),fr=L.filter(k=>this.of(k).t!=='price').length,t=[m?m.t:L.length?'অফার চলছে!':'',x?bn(L.length-fr)+'টা গাড়িতে '+(L.length-fr>1?bn(x)+'% পর্যন্ত ছাড়':bn(x)+'% ছাড়'):'',fr?bn(fr)+'টা গাড়ি ফ্রি':''].filter(Boolean).join(', ');e.textContent=t||this.h0;e.style.cssText=t?'color:#ffd23f;white-space:normal;font-weight:800':''},
  now(){return Date.now()+this.sk},
  of(k){const f=this.d&&this.d.o[k];return f&&VS[k]&&(!f.u||f.u>this.now())?f:null},
  base(k){const p=this.d&&this.d.p[k];return p>0?p:SHT.price[k]},
@@ -1650,9 +1652,9 @@ const OFF={d:null,sk:0,at:-1,bz:0,tx:new Map(),n0:0,us:null,ul:{},
  word(k){const f=this.of(k);return f.t==='free'?'ফ্রি, নিয়ে নিন':f.t==='use'?'সবাই ফ্রি চালাতে পারবেন':`<s>${TW(this.base(k))}</s> ${TW(f.p)}`},
  /* a car lent to all goes home when its time is over */
  gone(){let n=0;for(let i=CARS.length;i--;){const c=CARS[i],k=c.k||'jeep';if((c.own||c.gar)&&!c.rsq&&c!==P.car&&SHT.price[k]&&!PF.has(k)&&!THF.hot(k)){CARS.splice(i,1);n++}}if(this.us&&!PF.has(this.us))this.us=null;GAR.i_=0;return n},
- step(){if(T<(this.t||0))return;this.t=T+1;if(this.at<0||T-this.at>300||T-this.at>45&&!IN&&!pick&&SHOP.near(P.x,P.z,60))this.get();const L=this.list().join();if(L!==this.L_){if(this.L_!==undefined)this.gone();this.L_=L}this.tell()},
- /* once for every new offer, when he has his hands free */
- tell(){if(!this.d||pick||T<(this.t2||6)||!PF.p||busy()||IN||P.sail||P.ride||M||NET.race||THF.L.size||DRV.on||P.dr||P.car&&abs(P.car.v)>1||!$('#kpz').hidden||GAR.on)return;const L=this.list(),m=this.d.m,g=JSON.stringify([L.map(k=>{const f=this.of(k);return[k,f.t,f.p,f.u]}),m&&m.id]);let o='';try{o=localStorage.getItem('kkOff')||''}catch(e){return}if(o===g||!L.length&&!m)return;this.t2=T+600;try{localStorage.setItem('kkOff',g)}catch(e){}this.show(1)},
+ step(){if(T<(this.t||0))return;this.t=T+1;if(this.at<0||T-this.at>(this.ok?120:15)||T-this.at>30&&!IN&&!pick&&SHOP.near(P.x,P.z,60))this.get();const L=this.list().join();if(L!==this.L_){if(this.L_!==undefined)this.gone();this.L_=L}this.tell()},
+ /* each time the game is opened, and again for a new offer, when he has his hands free */
+ tell(){if(!this.d||pick||T<(this.t2||2.5)||busy()||IN||P.sail||P.ride||M||NET.race||THF.L.size||DRV.on||P.dr||P.car&&abs(P.car.v)>1||!$('#kpz').hidden||GAR.on)return;const L=this.list(),m=this.d.m,g=JSON.stringify([L.map(k=>{const f=this.of(k);return[k,f.t,f.p,f.u]}),m&&m.id]);if(this.sg===g||!L.length&&!m)return;this.t2=T+300;this.sg=g;this.show(1)},
  show(q){const L=this.list(),m=this.d&&this.d.m,e=t=>t.replace(/[<>&]/g,''),S=SHT.shops.map((s,i)=>[i,s.k.filter(k=>L.includes(k)).length]).filter(s=>s[1]).sort((a,b)=>b[1]-a[1]),B=k=>`<tr><td>${VS[k].n}</td><td>${this.word(k)}</td></tr>`;if(q)sfx('ding',.5,{i:1,r:1.2});ask(L.length?'অফার চলছে!':'খবর',(m?`<strong>${e(m.t)}</strong>`:'')+(L.length?`<table class="of_">${L.slice(0,4).map(B).join('')}</table>`+(L.length>4?`আরও ${bn(L.length-4)}টা গাড়িতে অফার আছে`:''):''),[...S.slice(0,2).map(([i],j)=>({t:SHT.shops[i].n+'ে যান',c:j?'':'y',f:()=>{if(DRV.on)endAuto();guide('shop'+i)}})),{t:'ঠিক আছে',c:S.length?'x':'y'}])},
  /* a price board in the showroom, written anew when the price is not the one it was built with */
  board(c){const k=c.k||'jeep',f=this.of(k),p=this.pr(k),b=this.base(k);if(!f&&p===SHT.price[k])return null;const key=[f&&f.t,p,b].join();let q=this.tx.get(k);if(q&&q.k===key)return q.t;if(this.n0>=1)return q?q.t:null;this.n0++;
