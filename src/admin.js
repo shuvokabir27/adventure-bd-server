@@ -21,7 +21,7 @@ export class Admin extends DurableObject {
   // what the game may know
   shop() {
     const now = Date.now(), S = this.S, o = {}; for (const [k, f] of Object.entries(S.off)) if (!f.until || f.until > now) o[k] = { t: f.t, p: f.p, b: f.b, u: f.until || 0 };
-    return { v: S.v, now, p: S.base, o, c: S.c || 0, j: S.job && (!S.job.u || S.job.u > now) ? S.job : null, m: S.msg && (!S.msg.until || S.msg.until > now) ? { id: S.msg.id, t: S.msg.t } : null };
+    return { v: S.v, now, p: S.base, o, c: S.c || 0, j: S.job && (!S.job.u || S.job.u > now) ? S.job : null, /* words that came with an offer end with it; only real news stands alone */ m: S.msg && (!S.msg.until || S.msg.until > now) && (S.msg.n || Object.keys(o).length) ? { id: S.msg.id, t: S.msg.t } : null };
   }
   async keep() { this.S.v++; await this.ctx.storage.put('S', this.S); const t = JSON.stringify(this.shop()); for (const w of this.ctx.getWebSockets()) try { w.send(t); } catch { } }
   /* the open games listen here: a new price is told to them the moment it is set. They sleep on the line and cost nothing */
@@ -53,7 +53,7 @@ export class Admin extends DurableObject {
     if (d.op === 'logout') { delete A.ss[await sha(tok)]; await this.auth(); return { ok: 1, tok: '' }; }
     if (d.op === 'pw') { if (this.wait(ip)) return { e: 'wait' }; if (!eq(await slow(String(d.old || '').slice(0, 100), A.salt), A.pw)) { await this.miss(ip); return { e: 'pw' }; } const pw = String(d.pw || ''); if (pw.length < 8 || pw.length > 100) return { e: 'short' }; A.salt = rnd(16); A.pw = await slow(pw, A.salt); A.ss = {}; return { ok: 1, tok: await this.enter() }; }
     if (d.op === 'get') return { s: this.full() };
-    const ks = Array.isArray(d.ks) ? [...new Set(d.ks)].filter(has) : [], base = k => S.base[k] ?? PRICE[k], say = t => { t = words(t, 160); if (t) S.msg = { id: (S.msg?.id || 0) + 1 || 1, t, until: d.until && Number.isFinite(d.until) ? d.until : now + 7 * DAY }; };
+    const ks = Array.isArray(d.ks) ? [...new Set(d.ks)].filter(has) : [], base = k => S.base[k] ?? PRICE[k], say = t => { t = words(t, 160); if (t) S.msg = { id: (S.msg?.id || 0) + 1 || 1, t, until: d.until && Number.isFinite(d.until) ? d.until : now + 7 * DAY, n: d.op === 'say' ? 1 : 0 }; };
     if (d.op === 'offer') { // cut: percent off, price: a price for now, free: take it for good, use: drive it while it lasts
       if (!ks.length || !['cut', 'price', 'free', 'use'].includes(d.t)) return { e: 'bad' }; const until = d.until ? Math.floor(+d.until) : 0; if (d.until && !(until > now + 60_000 && until < now + 400 * DAY)) return { e: 'time' };
       const pc = +d.pc; if (d.t === 'cut' && !(pc >= 1 && pc <= 99)) return { e: 'pc' }; if (d.t === 'price' && (!okp(d.p) || !d.p)) return { e: 'price' }; if (d.t === 'price' && ks.some(k => d.p >= base(k))) return { e: 'high' };
