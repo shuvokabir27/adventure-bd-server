@@ -2,7 +2,7 @@
 // what each player's phone says about itself and keeps the list, the clock and the race.
 import { DurableObject } from 'cloudflare:workers';
 import { Player, PRICE, pidOf, sha, CODE } from './player.js';
-import { Admin, admin, shop, shopReply, cost, live } from './admin.js';
+import { Admin, admin, shop, shopReply, cost, live, hit } from './admin.js';
 export { Player, Admin };
 
 const MAX = 4;                 // players in a room
@@ -15,10 +15,10 @@ const clean = s => String(s ?? '').normalize('NFC').replace(/[\p{Cc}\p{Cs}<>&"'`
 const code4 = () => { const a = crypto.getRandomValues(new Uint32Array(4)); return [...a].map(v => ABC[v % ABC.length]).join(''); };
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const u = new URL(req.url);
     if (u.pathname === '/ok') return new Response('Adventure BD server: OK\n', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
-    if (u.pathname === '/api') return api(req, env);
+    if (u.pathname === '/api') return api(req, env, ctx);
     if (u.pathname === '/shop') return shopReply(env);
     if (u.pathname === '/live') return live(req, env);
     if (u.pathname === '/admin' || u.pathname.startsWith('/admin/')) return admin(req, env, u);
@@ -37,7 +37,7 @@ export default {
 
 // profiles: every call carries the secret code of the player; the public number of the profile is worked out from it
 const HEAD = { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type', 'access-control-allow-methods': 'POST', 'access-control-max-age': '86400', 'cache-control': 'no-store' };
-async function api(req, env) {
+async function api(req, env, ctx) {
   const out = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: HEAD });
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: HEAD }); if (req.method !== 'POST') return out({ e: 'post' }, 405);
   if (env.APILIMIT) { const { success } = await env.APILIMIT.limit({ key: req.headers.get('CF-Connecting-IP') || 'x' }); if (!success) return out({ e: 'slow' }, 429); }
@@ -47,7 +47,8 @@ async function api(req, env) {
   const pid = await pidOf(d.code), key = await sha('adventure-bd:key:' + d.code); 
   /* a car is sold at the price of this very moment, and never dearer than the buyer has seen */
   let c; const s = await shop(env, d.op === 'buy').catch(() => null); if (d.op === 'buy') { if (!s) return out({ e: 'net' }); c = cost(s, d.k); if (c !== undefined && c > (Number.isFinite(d.pr) ? d.pr : PRICE[d.k])) return out({ e: 'price', shop: s }); }
-  return out({ ...(await env.PLAYER.get(env.PLAYER.idFromName(pid)).op(pid, key, d, c)), sv: s?.v });
+  const r = await env.PLAYER.get(env.PLAYER.idFromName(pid)).op(pid, key, d, c); if (r.nw) ctx.waitUntil(hit(env, 'n')); else if (!r.e && d.op === 'buy') ctx.waitUntil(hit(env, 'b', d.k, c));
+  return out({ ...r, sv: s?.v });
 }
 
 // a refusal the game can read: the socket opens and closes at once with a number

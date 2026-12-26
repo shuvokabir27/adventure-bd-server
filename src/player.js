@@ -29,7 +29,7 @@ export class Player extends DurableObject {
       if (P) return P.key === key ? { p: this.view() } : { e: 'code' };
       const tk = 50_000 + 20 * Math.max(0, Math.min(3000, d.tk | 0));
       this.P = { pid, key, name: clean(d.name) || 'খেলোয়াড়', who: WHO.includes(d.who) ? d.who : 'man', tk, xp: 0, t0: now, cars: { [START]: {} }, sel: START, st: { win: 0, race: 0, km: 0, hit: 0, crash: 0 }, news: [], bk: 200_000, bt: now, sq: 0 };
-      await this.save(); return { p: this.view() };
+      await this.save(); return { p: this.view(), nw: 1 };
     }
     if (!P) return { e: 'none' }; if (P.key !== key) return { e: 'code' };
     if (d.op === 'get') { const r = { p: this.view() }; if (P.news.length) { r.p = { ...r.p, news: P.news }; P.news = []; await this.save(); } return r; }

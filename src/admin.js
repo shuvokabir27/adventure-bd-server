@@ -13,14 +13,15 @@ const rnd = n => hex(crypto.getRandomValues(new Uint8Array(n)));
 const slow = async (pw, salt) => hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(salt), iterations: 100_000 }, await crypto.subtle.importKey('raw', new TextEncoder().encode(pw.normalize('NFC')), 'PBKDF2', false, ['deriveBits']), 256));
 const words = (s, n) => String(s ?? '').normalize('NFC').replace(/[\p{Cc}\p{Cs}<>\u202a-\u202e\u2066-\u2069]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 const okp = v => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= MAXP;
+const col = c => Number.isInteger(c) && c >= 0 && c <= 5;
 const has = k => typeof k === 'string' && Object.hasOwn(PRICE, k);
 
 export class Admin extends DurableObject {
-  constructor(ctx, env) { super(ctx, env); ctx.blockConcurrencyWhile(async () => { this.S = (await ctx.storage.get('S')) || { v: 1, base: {}, off: {}, msg: null, log: [] }; this.A = (await ctx.storage.get('A')) || { pw: null, salt: '', used: '', ss: {}, bad: {} }; }); }
+  constructor(ctx, env) { super(ctx, env); ctx.blockConcurrencyWhile(async () => { this.N = (await ctx.storage.get('N')) || { t0: Date.now(), d: {}, k: {}, n: 0, b: 0, m: 0, last: [] }; this.S = (await ctx.storage.get('S')) || { v: 1, base: {}, off: {}, msg: null, log: [] }; this.A = (await ctx.storage.get('A')) || { pw: null, salt: '', used: '', ss: {}, bad: {} }; }); }
   // what the game may know
   shop() {
     const now = Date.now(), S = this.S, o = {}; for (const [k, f] of Object.entries(S.off)) if (!f.until || f.until > now) o[k] = { t: f.t, p: f.p, b: f.b, u: f.until || 0 };
-    return { v: S.v, now, p: S.base, o, j: S.job && (!S.job.u || S.job.u > now) ? S.job : null, m: S.msg && (!S.msg.until || S.msg.until > now) ? { id: S.msg.id, t: S.msg.t } : null };
+    return { v: S.v, now, p: S.base, o, c: S.c || 0, j: S.job && (!S.job.u || S.job.u > now) ? S.job : null, m: S.msg && (!S.msg.until || S.msg.until > now) ? { id: S.msg.id, t: S.msg.t } : null };
   }
   async keep() { this.S.v++; await this.ctx.storage.put('S', this.S); const t = JSON.stringify(this.shop()); for (const w of this.ctx.getWebSockets()) try { w.send(t); } catch { } }
   /* the open games listen here: a new price is told to them the moment it is set. They sleep on the line and cost nothing */
@@ -28,6 +29,8 @@ export class Admin extends DurableObject {
   webSocketMessage(w) { try { w.close(1008, 'only listening'); } catch { } }
   webSocketClose(w) { try { w.close(); } catch { } }
   webSocketError() { }
+  /* the day's count: new players, cars sold and what was paid in the money of the game. No names, no numbers of players */
+  async hit(t, k, p) { const N = this.N, day = new Date(Date.now() + 216e5).toISOString().slice(0, 10), D = N.d[day] || (N.d[day] = { n: 0, b: 0, m: 0 }); if (t === 'n') { D.n++; N.n++; } else if (has(k)) { D.b++; D.m += p; N.b++; N.m += p; N.k[k] = (N.k[k] || 0) + 1; N.last.unshift({ t: Date.now(), k, p }); N.last.length = Math.min(N.last.length, 20); } for (const q of Object.keys(N.d).sort().slice(0, -30)) delete N.d[q]; await this.ctx.storage.put('N', N); }
   auth() { return this.ctx.storage.put('A', this.A); }
   log(t) { this.S.log.unshift({ t: Date.now(), w: t }); this.S.log.length = Math.min(this.S.log.length, 40); }
   /* too many wrong tries: this address waits a quarter of an hour, and after very many everybody does */
@@ -35,7 +38,7 @@ export class Admin extends DurableObject {
   async miss(ip) { const B = this.A.bad, now = Date.now(); for (const k of [ip, '*']) { const b = B[k] || (B[k] = { n: 0, t: now }); b.n++; b.t = k === '*' ? b.t : now; } await this.auth(); }
   async enter() { const t = rnd(32), now = Date.now(), L = this.A.ss; for (const k of Object.keys(L)) if (L[k] < now) delete L[k]; const ks = Object.keys(L); if (ks.length > 9) delete L[ks.sort((a, b) => L[a] - L[b])[0]]; L[await sha(t)] = now + SESS; await this.auth(); return t; }
   async known(t) { return !!t && /^[0-9a-f]{64}$/.test(t) && (this.A.ss[await sha(t)] || 0) > Date.now(); }
-  full() { const now = Date.now(); for (const [k, f] of Object.entries(this.S.off)) if (f.until && f.until <= now) delete this.S.off[k]; return { ...this.shop(), price: PRICE, log: this.S.log }; }
+  full() { const now = Date.now(); for (const [k, f] of Object.entries(this.S.off)) if (f.until && f.until <= now) delete this.S.off[k]; return { ...this.shop(), price: PRICE, log: this.S.log, n: { ...this.N, on: this.ctx.getWebSockets().length } }; }
 
   async op(d, tok, ip) {
     const A = this.A, S = this.S, now = Date.now();
@@ -55,7 +58,7 @@ export class Admin extends DurableObject {
       if (!ks.length || !['cut', 'price', 'free', 'use'].includes(d.t)) return { e: 'bad' }; const until = d.until ? Math.floor(+d.until) : 0; if (d.until && !(until > now + 60_000 && until < now + 400 * DAY)) return { e: 'time' };
       const pc = +d.pc; if (d.t === 'cut' && !(pc >= 1 && pc <= 99)) return { e: 'pc' }; if (d.t === 'price' && (!okp(d.p) || !d.p)) return { e: 'price' }; if (d.t === 'price' && ks.some(k => d.p >= base(k))) return { e: 'high' };
       for (const k of ks) { const b = base(k); S.off[k] = { t: d.t === 'cut' ? 'price' : d.t, p: d.t === 'cut' ? Math.max(0, Math.round(b * (1 - pc / 100) / 1000) * 1000) : d.t === 'price' ? d.p : 0, b, until }; }
-      if (d.say) say(d.say); this.log(words(d.w, 120) || 'অফার'); await this.keep(); return { s: this.full() };
+      if (col(d.c)) S.c = d.c; if (d.say) say(d.say); this.log(words(d.w, 120) || 'অফার'); await this.keep(); return { s: this.full() };
     }
     if (d.op === 'stop') { for (const k of ks) delete S.off[k]; this.log(words(d.w, 120) || 'অফার বন্ধ'); await this.keep(); return { s: this.full() }; }
     if (d.op === 'base') { // the everyday price: a sum, so many percent up or down, or the first one again
@@ -67,7 +70,8 @@ export class Admin extends DurableObject {
       if (![1, 1.5, 2].includes(d.x)) return { e: 'bad' }; const u = d.until ? Math.floor(+d.until) : 0; if (d.until && !(u > now + 60_000 && u < now + 400 * DAY)) return { e: 'time' };
       S.job = d.x === 1 ? null : { x: d.x, u }; this.log(words(d.w, 120) || 'কাজের টাকা'); await this.keep(); return { s: this.full() };
     }
-    if (d.op === 'say') { if (!words(d.say, 160)) return { e: 'bad' }; say(d.say); this.log('সবাইকে: ' + S.msg.t.slice(0, 60)); await this.keep(); return { s: this.full() }; }
+    if (d.op === 'look') { if (!col(d.c)) return { e: 'bad' }; S.c = d.c; await this.keep(); return { s: this.full() }; }
+    if (d.op === 'say') { if (!words(d.say, 160)) return { e: 'bad' }; if (col(d.c)) S.c = d.c; say(d.say); this.log('সবাইকে: ' + S.msg.t.slice(0, 60)); await this.keep(); return { s: this.full() }; }
     if (d.op === 'hush') { if (S.msg) S.msg.until = 1; await this.keep(); return { s: this.full() }; }
     return { e: 'op' };
   }
@@ -83,14 +87,16 @@ export async function live(req, env) {
   if (env.APILIMIT) { const { success } = await env.APILIMIT.limit({ key: 'live' + (req.headers.get('CF-Connecting-IP') || 'x') }); if (!success) return new Response('slow down', { status: 429 }); }
   return desk(env).fetch(req);
 }
+export const hit = (env, t, k, p) => desk(env).hit(t, k, p).catch(() => { });
 export async function shopReply(env) { return new Response(JSON.stringify(await shop(env)), { headers: { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'no-store' } }); }
 
 export async function admin(req, env, u) {
   const H = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY' };
   if (u.pathname === '/admin' || u.pathname === '/admin/') {
-    const n = rnd(16); return new Response(PAGE.replaceAll('@NONCE@', n), { headers: { ...H, 'content-type': 'text/html; charset=utf-8', 'x-robots-tag': 'noindex', 'content-security-policy': `default-src 'none'; script-src 'nonce-${n}'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` } });
+    const n = rnd(16); return new Response(PAGE.replaceAll('@NONCE@', n), { headers: { ...H, 'content-type': 'text/html; charset=utf-8', 'x-robots-tag': 'noindex', 'content-security-policy': `default-src 'none'; script-src 'nonce-${n}'; style-src 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` } });
   }
   const out = (o, s = 200, h = {}) => new Response(JSON.stringify(o), { status: s, headers: { ...H, 'content-type': 'application/json; charset=utf-8', ...h } });
+  if (u.pathname === '/admin/app.webmanifest') return new Response(JSON.stringify({ name: 'Adventure BD অ্যাডমিন', short_name: 'BD অ্যাডমিন', lang: 'bn', id: '/admin', start_url: '/admin', scope: '/admin', display: 'standalone', background_color: '#0f2a22', theme_color: '#0f2a22', icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: '/icon-512.png', sizes: '512x512', type: 'image/png' }, { src: '/icon-mask.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }] }), { headers: { ...H, 'content-type': 'application/manifest+json; charset=utf-8' } });
   if (u.pathname !== '/admin/api') return new Response('not found', { status: 404, headers: H });
   if (req.method !== 'POST' || req.headers.get('origin') !== u.origin || !(req.headers.get('content-type') || '').startsWith('application/json')) return out({ e: 'from' }, 403);
   const ip = req.headers.get('CF-Connecting-IP') || 'x'; if (env.APILIMIT) { const { success } = await env.APILIMIT.limit({ key: 'adm' + ip }); if (!success) return out({ e: 'wait' }, 429); }
