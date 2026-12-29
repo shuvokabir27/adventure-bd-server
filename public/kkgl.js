@@ -278,14 +278,13 @@ void main(){if(clY.y>clY.x&&wp.y>clY.x&&wp.y<clY.y&&abs(wp.x-clB.x)<clB.w&&wp.z>
  else if(m==33||m==36){al*=.94+.10*texture(nz,q2*5.).r;N=crease(N,q2,m==36?.42:.36);sp=.03;wrap=.16;fill=.12;rim=.10;}
  else if(m==34){vec2 g=fract(q2*vec2(9.,9.));float c=step(.62,g.x)*.5+step(.62,g.y)*.5;al=mix(al,vec3(.90,.88,.82),c*.55);al=mix(al,vec3(.12,.30,.24),(step(.92,g.x)+step(.92,g.y))*.5);N=crease(N,q2,.40);wrap=.14;fill=.12;}
  else if(m==35){vec2 g=q2*15.;g.x+=.5*mod(floor(g.y),2.);float d=length(fract(g)-.5);al=mix(al,vec3(.96,.80,.42),step(d,.11)*.8*near);float z=smoothstep(.085,.075,fy);al=mix(al,vec3(.94,.74,.30)*(.75+.35*step(.5,fract(q2.x*40.))),z);al*=1.-.35*z*step(.030,fy)*step(fy,.042);N=crease(N,q2,.40);sp=.12;gl=12.;tr=.08;wrap=.18;fill=.13;rim=.14;}
- else if(m==37||m==39||m==40){/* an Indian salwar kameez: pink silk with gold sprigs, ivory cloth, worked zari borders */
-   vec2 u=q2/(m==37?vec2(.60,.30):vec2(.34,.17));vec2 f=clamp(fract(u),vec2(.008,.016),vec2(.992,.984));al=textureLod(scr,vec2(.5,m==37?0.:.5)+f*.5,clamp(log2(length(fwidth(wp))*(m==37?1000.:1700.)),0.,3.)).rgb;
-   float t=-1.,s=0.;if(m==40){t=(vc.x-.30)/.70;s=vc.y*36.;}else if(m==37&&fy-hemK<.075){t=(fy-hemK)/.075;s=q2.x*20.;}else if(m==39&&fy<.10&&fy>.062){al=vec3(.86,.60,.20)*(.75+.35*step(.5,fract(q2.x*60.)));}
-   float zr=0.;if(t>=0.){t=clamp(t,0.,1.);float n2=1.-smoothstep(2.5,7.,dist),w=abs(t-.5)*2.;vec3 G=vec3(.95,.70,.26),R=vec3(.50,.015,.17);al=R;vec2 c=vec2(fract(s)-.5,(t-.5)*1.7);float r=length(c),a=atan(c.y,c.x),e=fwidth(r)*1.2+.01;
-    float pt=.30+.09*cos(a*8.);zr=1.-smoothstep(pt-e,pt+e,r);vec2 c2=vec2(fract(s+.5)-.5,abs(c.y)-.42);zr=max(zr,1.-smoothstep(.12-e,.12+e,length(c2)));al=mix(al,G,zr);al=mix(al,vec3(.10,.42,.36),1.-smoothstep(.13-e,.13+e,r));al=mix(al,vec3(1.,.93,.74),1.-smoothstep(.06-e,.06+e,r));
-    float b=smoothstep(.76,.80,w);al=mix(al,G*(.80+.30*step(.5,fract(s*6.))*n2),b);zr=max(zr,b);al=mix(al,R*.8,smoothstep(.86,.87,w)*(1.-smoothstep(.90,.91,w)));al*=1.+.22*n2*zr*(texture(nz,q2*60.).r-.5);}
-   if(m==39){al*=.97+.06*texture(nz,q2*9.).r;tr=.10;}
-   N=crease(N,q2,m==39?.40:.32);sp=.06+.16*zr;gl=16.;wrap=.18;fill=.14;rim=.12;}
+ else if(m==37||m==39||m==40){/* a salwar kameez of sage linen worked in white, a white dupatta with a floral border, strips of lace */
+   vec2 f;vec4 r;float w=0.;if(m==37){f=fract(q2/.22);r=vec4(.5,0.,.25,.5);if(lp.z>.02&&abs(lp.x)<.168&&fy>.685&&fy<1.355){f=vec2(lp.x/.17*.5+.5,(1.36-fy)/.68);r.x=.75;}}
+   else if(m==39){f=fract(q2/.30);r=vec4(.5,.5,.25,.5);}
+   else{float t=clamp((vc.x-.30)/.70,0.,1.);bool lc=vc.z>.25;f=vec2(fract(vc.y*(lc?14.:1.9)),1.-t);r=vec4(.75,lc?.75:.5,.25,.25);}
+   float px=length(fwidth(wp));al=textureLod(scr,r.xy+clamp(f,.014,.986)*r.zw,clamp(log2(px*(r.w>.4?(r.x>.7?600.:1100.):1400.)),0.,3.)).rgb;w=m==37?0.:1.;
+   if(m!=37){tr=.10;al*=.98;}else al*=1.02;
+   N=crease(N,q2,m==39?.40:.30);sp=.03+.03*w;gl=14.;wrap=.18;fill=.14;rim=.10;}
  else if(m==42){/* washed denim shirt with white stitching: yoke, pockets, buttons, cuffs */
    float x=abs(lp.x),y=fy,fr=step(0.,lp.z),bd=step(x,.19),wv=1.-smoothstep(.7,1.5,dist),nr=1.-.85*smoothstep(1.8,5.,dist);
    float sl_=texture(nz,q2*vec2(23.,1.7)).r*.6+texture(nz,q2*vec2(7.,5.)).g*.4;float tw_=texture(nz,q2*vec2(61.,9.)).r;vec3 b=vec3(.215,.295,.425)*(.70+.38*sl_+.24*tw_);b*=1.+wv*.16*(step(.5,fract((q2.x+q2.y)*420.))-.5);
