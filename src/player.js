@@ -32,6 +32,7 @@ export class Player extends DurableObject {
       await this.save(); return { p: this.view(), nw: 1 };
     }
     if (!P) return { e: 'none' }; if (P.key !== key) return { e: 'code' };
+    if (d.op === 'hb') return { p: this.view() };   // still at play, nothing to write
     if (d.op === 'get') { const r = { p: this.view() }; if (P.news.length) { r.p = { ...r.p, news: P.news }; P.news = []; await this.save(); } return r; }
     if (d.op === 'set') { if (d.name !== undefined) P.name = clean(d.name) || P.name; if (WHO.includes(d.who)) P.who = d.who; if (P.cars[d.sel]) P.sel = d.sel; await this.save(); return { p: this.view() }; }
     if (d.op === 'sum') { // what came in and went out on the road since the last time; q counts up, so nothing is counted twice

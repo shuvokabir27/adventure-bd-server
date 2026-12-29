@@ -2,7 +2,7 @@
 // what each player's phone says about itself and keeps the list, the clock and the race.
 import { DurableObject } from 'cloudflare:workers';
 import { Player, PRICE, pidOf, sha, CODE } from './player.js';
-import { Admin, admin, shop, shopReply, cost, live, hit } from './admin.js';
+import { Admin, admin, shop, shopReply, cost, live, hit, seen } from './admin.js';
 export { Player, Admin };
 
 const MAX = 4;                 // players in a room
@@ -48,6 +48,7 @@ async function api(req, env, ctx) {
   /* a car is sold at the price of this very moment, and never dearer than the buyer has seen */
   let c; const s = await shop(env, d.op === 'buy').catch(() => null); if (d.op === 'buy') { if (!s) return out({ e: 'net' }); c = cost(s, d.k); if (c !== undefined && c > (Number.isFinite(d.pr) ? d.pr : PRICE[d.k])) return out({ e: 'price', shop: s }); }
   const r = await env.PLAYER.get(env.PLAYER.idFromName(pid)).op(pid, key, d, c); if (r.nw) ctx.waitUntil(hit(env, 'n')); else if (!r.e && d.op === 'buy') ctx.waitUntil(hit(env, 'b', d.k, c));
+  if (r.p && !r.e) seen(env, ctx, pid, r.p, d); if (d.op === 'hb' && !r.e) return out({ ok: 1, sv: s?.v });
   return out({ ...r, sv: s?.v });
 }
 

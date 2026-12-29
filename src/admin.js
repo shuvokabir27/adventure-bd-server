@@ -12,12 +12,17 @@ const hex = b => [...new Uint8Array(b)].map(v => v.toString(16).padStart(2, '0')
 const rnd = n => hex(crypto.getRandomValues(new Uint8Array(n)));
 const slow = async (pw, salt) => hex(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(salt), iterations: 100_000 }, await crypto.subtle.importKey('raw', new TextEncoder().encode(pw.normalize('NFC')), 'PBKDF2', false, ['deriveBits']), 256));
 const words = (s, n) => String(s ?? '').normalize('NFC').replace(/[\p{Cc}\p{Cs}<>\u202a-\u202e\u2066-\u2069]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+const GAP = 150_000, ON = 110_000, dayOf = t => new Date(t + 216e5).toISOString().slice(0, 10);
 const okp = v => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= MAXP;
 const col = c => Number.isInteger(c) && c >= 0 && c <= 5;
 const has = k => typeof k === 'string' && Object.hasOwn(PRICE, k);
 
 export class Admin extends DurableObject {
-  constructor(ctx, env) { super(ctx, env); ctx.blockConcurrencyWhile(async () => { this.N = (await ctx.storage.get('N')) || { t0: Date.now(), d: {}, k: {}, n: 0, b: 0, m: 0, last: [] }; this.S = (await ctx.storage.get('S')) || { v: 1, base: {}, off: {}, msg: null, log: [] }; this.A = (await ctx.storage.get('A')) || { pw: null, salt: '', used: '', ss: {}, bad: {} }; }); }
+  constructor(ctx, env) { super(ctx, env); ctx.blockConcurrencyWhile(async () => {
+    // who has a profile, when he played and for how long. The secret code of a profile never comes here
+    const q = ctx.storage.sql; q.exec('CREATE TABLE IF NOT EXISTS pl (pid TEXT PRIMARY KEY, n TEXT, who TEXT, t0 INTEGER, ls INTEGER, pt INTEGER, sid INTEGER, st TEXT)'); q.exec('CREATE INDEX IF NOT EXISTS pl_ls ON pl (ls)');
+    q.exec('CREATE TABLE IF NOT EXISTS ses (id INTEGER PRIMARY KEY AUTOINCREMENT, pid TEXT, s INTEGER, e INTEGER)'); q.exec('CREATE INDEX IF NOT EXISTS ses_p ON ses (pid)'); q.exec('CREATE TABLE IF NOT EXISTS dy (d TEXT, pid TEXT, sec INTEGER, PRIMARY KEY (d, pid)) WITHOUT ROWID');
+    this.N = (await ctx.storage.get('N')) || { t0: Date.now(), d: {}, k: {}, n: 0, b: 0, m: 0, last: [] }; this.S = (await ctx.storage.get('S')) || { v: 1, base: {}, off: {}, msg: null, log: [] }; this.A = (await ctx.storage.get('A')) || { pw: null, salt: '', used: '', ss: {}, bad: {} }; }); }
   // what the game may know
   shop() {
     const now = Date.now(), S = this.S, o = {}; for (const [k, f] of Object.entries(S.off)) if (!f.until || f.until > now) o[k] = { t: f.t, p: f.p, b: f.b, u: f.until || 0 };
@@ -29,7 +34,27 @@ export class Admin extends DurableObject {
   webSocketMessage(w) { try { w.close(1008, 'only listening'); } catch { } }
   webSocketClose(w) { try { w.close(); } catch { } }
   webSocketError() { }
-  /* the day's count: new players, cars sold and what was paid in the money of the game. No names, no numbers of players */
+  /* a sign of life from one who plays. Signs less than two and a half minutes apart belong to one sitting */
+  seen(pid, a) {
+    const q = this.ctx.storage.sql, now = Date.now(), day = dayOf(now), o = q.exec('SELECT ls, pt, sid FROM pl WHERE pid = ?', pid).toArray()[0], st = JSON.stringify(a.st); let sid = o?.sid || 0, add = 0;
+    if (o && sid && now - o.ls < GAP) { add = Math.max(0, Math.round((now - o.ls) / 1000)); q.exec('UPDATE ses SET e = ? WHERE id = ?', now, sid); }
+    else if (a.new) sid = 0; else { q.exec('INSERT INTO ses (pid, s, e) VALUES (?, ?, ?)', pid, now, now); sid = q.exec('SELECT last_insert_rowid() AS i').one().i; q.exec('DELETE FROM ses WHERE pid = ? AND id NOT IN (SELECT id FROM ses WHERE pid = ? ORDER BY id DESC LIMIT 60)', pid, pid); q.exec('DELETE FROM dy WHERE d < ?', dayOf(now - 60 * DAY)); }
+    q.exec('INSERT INTO pl (pid, n, who, t0, ls, pt, sid, st) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (pid) DO UPDATE SET n = excluded.n, who = excluded.who, t0 = excluded.t0, ls = excluded.ls, pt = pt + ?, sid = excluded.sid, st = excluded.st', pid, a.n, a.who, a.t0, now, 0, sid, st, add);
+    if (!a.new) q.exec('INSERT INTO dy (d, pid, sec) VALUES (?, ?, ?) ON CONFLICT (d, pid) DO UPDATE SET sec = sec + ?', day, pid, add, add);
+  }
+  players(d) {
+    const q = this.ctx.storage.sql, now = Date.now(), day = dayOf(now), W = [], A = [], f = words(d.q, 16), one = (s, ...a) => q.exec(s, ...a).one();
+    if (f) { W.push('instr(lower(n), lower(?)) > 0'); A.push(f); } if (d.f === 'on') { W.push('ls > ?'); A.push(now - ON); } if (d.f === 'day') { W.push('EXISTS (SELECT 1 FROM dy WHERE dy.pid = pl.pid AND dy.d = ?)'); A.push(day); }
+    const w = W.length ? ' WHERE ' + W.join(' AND ') : '', by = { time: 'pt DESC', new: 't0 DESC' }[d.by] || 'ls DESC', at = Math.max(0, Math.min(1e6, d.at | 0));
+    const L = q.exec('SELECT pid, n, who, t0, ls, pt, st, (SELECT sec FROM dy WHERE dy.pid = pl.pid AND dy.d = ?) AS td, (SELECT s FROM ses WHERE ses.id = pl.sid) AS ss FROM pl' + w + ' ORDER BY ' + by + ', pid LIMIT 41 OFFSET ?', day, ...A, at).toArray().map(r => ({ ...r, st: JSON.parse(r.st || '{}'), on: r.ls > now - ON ? 1 : 0 }));
+    const D = one('SELECT COUNT(*) AS c, COALESCE(SUM(sec), 0) AS s FROM dy WHERE d = ?', day);
+    return { L: L.slice(0, 40), more: L.length > 40 ? 1 : 0, now, n: one('SELECT COUNT(*) AS c FROM pl').c, on: one('SELECT COUNT(*) AS c FROM pl WHERE ls > ?', now - ON).c, dn: D.c, ds: D.s, open: this.ctx.getWebSockets().length, m: one('SELECT COUNT(*) AS c FROM pl' + w, ...A).c };
+  }
+  player(pid) {
+    const q = this.ctx.storage.sql, now = Date.now(), r = q.exec('SELECT pid, n, who, t0, ls, pt, st FROM pl WHERE pid = ?', String(pid || '')).toArray()[0]; if (!r) return { e: 'bad' };
+    return { o: { ...r, st: JSON.parse(r.st || '{}'), on: r.ls > now - ON ? 1 : 0 }, now, ses: q.exec('SELECT s, e FROM ses WHERE pid = ? ORDER BY id DESC LIMIT 30', r.pid).toArray(), dy: Object.fromEntries(q.exec('SELECT d, sec FROM dy WHERE pid = ? AND d >= ?', r.pid, dayOf(now - 6 * DAY)).toArray().map(x => [x.d, x.sec])) };
+  }
+  /* the day's count: new players, cars sold and what was paid in the money of the game */
   async hit(t, k, p) { const N = this.N, day = new Date(Date.now() + 216e5).toISOString().slice(0, 10), D = N.d[day] || (N.d[day] = { n: 0, b: 0, m: 0 }); if (t === 'n') { D.n++; N.n++; } else if (has(k)) { D.b++; D.m += p; N.b++; N.m += p; N.k[k] = (N.k[k] || 0) + 1; N.last.unshift({ t: Date.now(), k, p }); N.last.length = Math.min(N.last.length, 20); } for (const q of Object.keys(N.d).sort().slice(0, -30)) delete N.d[q]; await this.ctx.storage.put('N', N); }
   auth() { return this.ctx.storage.put('A', this.A); }
   log(t) { this.S.log.unshift({ t: Date.now(), w: t }); this.S.log.length = Math.min(this.S.log.length, 40); }
@@ -53,6 +78,7 @@ export class Admin extends DurableObject {
     if (d.op === 'logout') { delete A.ss[await sha(tok)]; await this.auth(); return { ok: 1, tok: '' }; }
     if (d.op === 'pw') { if (this.wait(ip)) return { e: 'wait' }; if (!eq(await slow(String(d.old || '').slice(0, 100), A.salt), A.pw)) { await this.miss(ip); return { e: 'pw' }; } const pw = String(d.pw || ''); if (pw.length < 8 || pw.length > 100) return { e: 'short' }; A.salt = rnd(16); A.pw = await slow(pw, A.salt); A.ss = {}; return { ok: 1, tok: await this.enter() }; }
     if (d.op === 'get') return { s: this.full() };
+    if (d.op === 'ppl') return this.players(d); if (d.op === 'one') return this.player(d.pid);
     const ks = Array.isArray(d.ks) ? [...new Set(d.ks)].filter(has) : [], base = k => S.base[k] ?? PRICE[k], say = t => { t = words(t, 160); if (t) S.msg = { id: (S.msg?.id || 0) + 1 || 1, t, until: d.until && Number.isFinite(d.until) ? d.until : now + 7 * DAY, n: d.op === 'say' ? 1 : 0 }; };
     if (d.op === 'offer') { // cut: percent off, price: a price for now, free: take it for good, use: drive it while it lasts
       if (!ks.length || !['cut', 'price', 'free', 'use'].includes(d.t)) return { e: 'bad' }; const until = d.until ? Math.floor(+d.until) : 0; if (d.until && !(until > now + 60_000 && until < now + 400 * DAY)) return { e: 'time' };
@@ -88,6 +114,14 @@ export async function live(req, env) {
   return desk(env).fetch(req);
 }
 export const hit = (env, t, k, p) => desk(env).hit(t, k, p).catch(() => { });
+/* told by the profile's own calls, which carry the secret code; at most once in half a minute for each */
+const told = new Map(), PF = ['web', 'apk', 'pc'], int = v => Number.isFinite(+v) ? Math.round(+v) : 0;
+export function seen(env, ctx, pid, p, d) {
+  const now = Date.now(), nw = d.op === 'new'; if (!nw && d.op !== 'set' && now - (told.get(pid) || 0) < 27_000) return; if (told.size > 5000) told.clear(); told.set(pid, now);
+  const i = d.i && typeof d.i === 'object' ? d.i : {}, s = p.st || {};
+  const a = { n: words(p.name, 16), who: p.who, t0: int(p.t0), new: nw ? 1 : 0, st: { tk: int(p.tk), xp: int(p.xp), km: Math.round((+s.km || 0) * 10) / 10, hit: int(s.hit), crash: int(s.crash), race: int(s.race), win: int(s.win), cars: Object.keys(p.cars || {}).slice(0, 60), at: words(i.at, 24), v: /^[a-z0-9]{2,8}$/.test(i.v || '') ? i.v : '', pf: PF.includes(i.pf) ? i.pf : '', rm: /^[A-Z]{4}$/.test(i.rm || '') ? 1 : 0 } };
+  ctx.waitUntil(desk(env).seen(pid, a).catch(() => { }));
+}
 export async function shopReply(env) { return new Response(JSON.stringify(await shop(env)), { headers: { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'no-store' } }); }
 
 export async function admin(req, env, u) {
