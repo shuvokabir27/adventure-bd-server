@@ -42,13 +42,28 @@ export class Admin extends DurableObject {
     q.exec('INSERT INTO pl (pid, n, who, t0, ls, pt, sid, st) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (pid) DO UPDATE SET n = excluded.n, who = excluded.who, t0 = excluded.t0, ls = excluded.ls, pt = pt + ?, sid = excluded.sid, st = excluded.st', pid, a.n, a.who, a.t0, now, 0, sid, st, add);
     if (!a.new) q.exec('INSERT INTO dy (d, pid, sec) VALUES (?, ?, ?) ON CONFLICT (d, pid) DO UPDATE SET sec = sec + ?', day, pid, add, add);
   }
+  /* profiles made before this list was kept. The machine itself cannot tell which there are, so the owner's own key asks Cloudflare for their numbers; the key is used for this one call and is kept nowhere */
+  async old(d) {
+    const key = String(d.key || '').trim(), API = this.env.CF_API || 'https://api.cloudflare.com/client/v4'; if (!/^[A-Za-z0-9_.-]{30,220}$/.test(key)) return { e: 'key' };
+    const ask = async p => { const r = await fetch(API + p, { headers: { authorization: 'Bearer ' + key } }), j = await r.json().catch(() => ({})); if (!r.ok || !j.success) throw r.status === 401 || r.status === 400 ? 'key' : r.status === 403 ? 'perm' : 'cf'; return j; };
+    try {
+      let ns = /^[0-9a-f]{32}$/.test(d.ns || '') ? d.ns : '', ac = /^[0-9a-f]{32}$/.test(d.ac || '') ? d.ac : '';
+      if (!ns || !ac) { ns = ''; const L = (await ask('/accounts?per_page=20')).result || []; if (!L.length) throw 'perm'; for (const a of L) { const N = ((await ask(`/accounts/${a.id}/workers/durable_objects/namespaces?per_page=100`).catch(e => { if (e === 'key') throw e; return {}; })).result || []).filter(n => n.class === 'Player'), n = N.find(n => /adventure-bd-server/.test(n.script || n.name || '')) || N[0]; if (n) { ns = n.id; ac = a.id; break; } } if (!ns) throw 'perm'; }
+      const r = await ask(`/accounts/${ac}/workers/durable_objects/namespaces/${ns}/objects?limit=100` + (d.cur ? '&cursor=' + encodeURIComponent(String(d.cur).slice(0, 600)) : '')), I = (r.result || []).filter(o => o.hasStoredData !== false).map(o => o.id), q = this.ctx.storage.sql; let add = 0, bad = 0;
+      for (let i = 0; i < I.length; i += 10) for (const p of await Promise.all(I.slice(i, i + 10).map(async id => { try { return await this.env.PLAYER.get(this.env.PLAYER.idFromString(id)).card(); } catch { bad++; return null; } }))) {
+        if (!p || !p.pid) continue; const a = face(p, {}); a.st.old = 1; add += q.exec('INSERT INTO pl (pid, n, who, t0, ls, pt, sid, st) VALUES (?, ?, ?, ?, ?, 0, 0, ?) ON CONFLICT (pid) DO NOTHING RETURNING pid', p.pid, a.n, a.who, a.t0, Math.min(int(p.at), Date.now() - ON - 1000), JSON.stringify(a.st)).toArray().length;
+      }
+      const cur = r.result_info?.cursor || ''; if (!cur || !I.length) { this.S.old = Date.now(); this.log('আগের খেলোয়াড়দের তালিকা আনা হয়েছে'); await this.ctx.storage.put('S', this.S); }
+      return { add, bad, ns, ac, cur: I.length ? cur : '' };
+    } catch (e) { return { e: typeof e === 'string' ? e : 'cf' }; }
+  }
   players(d) {
     const q = this.ctx.storage.sql, now = Date.now(), day = dayOf(now), W = [], A = [], f = words(d.q, 16), one = (s, ...a) => q.exec(s, ...a).one();
     if (f) { W.push('instr(lower(n), lower(?)) > 0'); A.push(f); } if (d.f === 'on') { W.push('ls > ?'); A.push(now - ON); } if (d.f === 'day') { W.push('EXISTS (SELECT 1 FROM dy WHERE dy.pid = pl.pid AND dy.d = ?)'); A.push(day); }
     const w = W.length ? ' WHERE ' + W.join(' AND ') : '', by = { time: 'pt DESC', new: 't0 DESC' }[d.by] || 'ls DESC', at = Math.max(0, Math.min(1e6, d.at | 0));
     const L = q.exec('SELECT pid, n, who, t0, ls, pt, st, (SELECT sec FROM dy WHERE dy.pid = pl.pid AND dy.d = ?) AS td, (SELECT s FROM ses WHERE ses.id = pl.sid) AS ss FROM pl' + w + ' ORDER BY ' + by + ', pid LIMIT 41 OFFSET ?', day, ...A, at).toArray().map(r => ({ ...r, st: JSON.parse(r.st || '{}'), on: r.ls > now - ON ? 1 : 0 }));
     const D = one('SELECT COUNT(*) AS c, COALESCE(SUM(sec), 0) AS s FROM dy WHERE d = ?', day);
-    return { L: L.slice(0, 40), more: L.length > 40 ? 1 : 0, now, n: one('SELECT COUNT(*) AS c FROM pl').c, on: one('SELECT COUNT(*) AS c FROM pl WHERE ls > ?', now - ON).c, dn: D.c, ds: D.s, open: this.ctx.getWebSockets().length, m: one('SELECT COUNT(*) AS c FROM pl' + w, ...A).c };
+    return { got: this.S.old ? 1 : 0, L: L.slice(0, 40), more: L.length > 40 ? 1 : 0, now, n: one('SELECT COUNT(*) AS c FROM pl').c, on: one('SELECT COUNT(*) AS c FROM pl WHERE ls > ?', now - ON).c, dn: D.c, ds: D.s, open: this.ctx.getWebSockets().length, m: one('SELECT COUNT(*) AS c FROM pl' + w, ...A).c };
   }
   player(pid) {
     const q = this.ctx.storage.sql, now = Date.now(), r = q.exec('SELECT pid, n, who, t0, ls, pt, st FROM pl WHERE pid = ?', String(pid || '')).toArray()[0]; if (!r) return { e: 'bad' };
@@ -78,7 +93,7 @@ export class Admin extends DurableObject {
     if (d.op === 'logout') { delete A.ss[await sha(tok)]; await this.auth(); return { ok: 1, tok: '' }; }
     if (d.op === 'pw') { if (this.wait(ip)) return { e: 'wait' }; if (!eq(await slow(String(d.old || '').slice(0, 100), A.salt), A.pw)) { await this.miss(ip); return { e: 'pw' }; } const pw = String(d.pw || ''); if (pw.length < 8 || pw.length > 100) return { e: 'short' }; A.salt = rnd(16); A.pw = await slow(pw, A.salt); A.ss = {}; return { ok: 1, tok: await this.enter() }; }
     if (d.op === 'get') return { s: this.full() };
-    if (d.op === 'ppl') return this.players(d); if (d.op === 'one') return this.player(d.pid);
+    if (d.op === 'ppl') return this.players(d); if (d.op === 'old') return this.old(d); if (d.op === 'one') return this.player(d.pid);
     const ks = Array.isArray(d.ks) ? [...new Set(d.ks)].filter(has) : [], base = k => S.base[k] ?? PRICE[k], say = t => { t = words(t, 160); if (t) S.msg = { id: (S.msg?.id || 0) + 1 || 1, t, until: d.until && Number.isFinite(d.until) ? d.until : now + 7 * DAY, n: d.op === 'say' ? 1 : 0 }; };
     if (d.op === 'offer') { // cut: percent off, price: a price for now, free: take it for good, use: drive it while it lasts
       if (!ks.length || !['cut', 'price', 'free', 'use'].includes(d.t)) return { e: 'bad' }; const until = d.until ? Math.floor(+d.until) : 0; if (d.until && !(until > now + 60_000 && until < now + 400 * DAY)) return { e: 'time' };
@@ -118,9 +133,11 @@ export const hit = (env, t, k, p) => desk(env).hit(t, k, p).catch(() => { });
 const told = new Map(), PF = ['web', 'apk', 'pc'], int = v => Number.isFinite(+v) ? Math.round(+v) : 0;
 export function seen(env, ctx, pid, p, d) {
   const now = Date.now(), nw = d.op === 'new'; if (!nw && d.op !== 'set' && now - (told.get(pid) || 0) < 27_000) return; if (told.size > 5000) told.clear(); told.set(pid, now);
+  const a = { ...face(p, d), new: nw ? 1 : 0 }; ctx.waitUntil(desk(env).seen(pid, a).catch(() => { }));
+}
+function face(p, d) {
   const i = d.i && typeof d.i === 'object' ? d.i : {}, s = p.st || {};
-  const a = { n: words(p.name, 16), who: p.who, t0: int(p.t0), new: nw ? 1 : 0, st: { tk: int(p.tk), xp: int(p.xp), km: Math.round((+s.km || 0) * 10) / 10, hit: int(s.hit), crash: int(s.crash), race: int(s.race), win: int(s.win), cars: Object.keys(p.cars || {}).slice(0, 60), at: words(i.at, 24), v: /^[a-z0-9]{2,8}$/.test(i.v || '') ? i.v : '', pf: PF.includes(i.pf) ? i.pf : '', rm: /^[A-Z]{4}$/.test(i.rm || '') ? 1 : 0 } };
-  ctx.waitUntil(desk(env).seen(pid, a).catch(() => { }));
+  return { n: words(p.name, 16), who: p.who, t0: int(p.t0), st: { tk: int(p.tk), xp: int(p.xp), km: Math.round((+s.km || 0) * 10) / 10, hit: int(s.hit), crash: int(s.crash), race: int(s.race), win: int(s.win), cars: Object.keys(p.cars || {}).slice(0, 60), at: words(i.at, 24), v: /^[a-z0-9]{2,8}$/.test(i.v || '') ? i.v : '', pf: PF.includes(i.pf) ? i.pf : '', rm: /^[A-Z]{4}$/.test(i.rm || '') ? 1 : 0 } };
 }
 export async function shopReply(env) { return new Response(JSON.stringify(await shop(env)), { headers: { 'content-type': 'application/json; charset=utf-8', 'access-control-allow-origin': '*', 'cache-control': 'no-store' } }); }
 

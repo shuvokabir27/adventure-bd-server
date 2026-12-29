@@ -22,6 +22,8 @@ function look(v) {
 export class Player extends DurableObject {
   constructor(ctx, env) { super(ctx, env); ctx.blockConcurrencyWhile(async () => { this.P = (await ctx.storage.get('P')) || null; }); }
   save() { return this.ctx.storage.put('P', this.P); }
+  // for the owner's list: what stands on the profile, without its secrets
+  card() { return this.P ? { ...this.view(), at: Math.max(this.P.bt || 0, this.P.t0 || 0) } : null; }
   view() { const { key, bk, bt, sq, ds, hold, ls, sw, ...p } = this.P; return p; }
   async op(pid, key, d, cost) {
     const now = Date.now(); let P = this.P;
