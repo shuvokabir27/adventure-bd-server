@@ -2,6 +2,9 @@
 import { DurableObject } from 'cloudflare:workers';
 
 export const PRICE = {"erick": 180000, "nosimon": 160000, "cng": 550000, "tractor": 1300000, "trolley": 1650000, "jeep": 1400000, "buggy": 900000, "pickup": 4600000, "offr": 7500000, "mili": 14500000, "monst": 18000000, "sport": 25000000, "olorry": 2400000, "truck": 3800000, "truckc": 4500000, "tipper": 6200000, "army6": 8500000, "inbus": 4200000, "bdbus": 5500000, "jonaki": 12000000, "baluka": 16000000, "probal": 19000000, "megh": 22000000, "jhor": 530000, "raja": 480000, "ghurni": 2800000, "hatch": 2200000, "ecar": 9000000, "muscle": 17000000, "lux": 32000000, "king": 38000000, "sup": 90000000, "hyper": 250000000};
+// garages: one to each player, everybody begins with that of Kalapara; the old one is taken back at seven tenths of its price. The same table is in the game (GRG in kuakata.js)
+export const GARS = { kalapara: 800000, balia: 900000, pakhi: 1000000, chapli: 1100000, hajip: 1200000, mohi: 2200000, alip: 2500000, town: 3500000, payra: 4000000, kua: 6000000, dashmina: 1100000, betagi: 1200000, mirzaganj: 1200000, amtali: 1400000, dumki: 1500000, nalchity: 1600000, galachipa: 1800000, bakerganj: 2000000, bauphal: 2000000, barguna: 3500000, patuakhali: 4500000, barishal: 9000000 };
+const GBACK = .7;
 const START = 'wjeep';               // everybody's first car; it can be neither sold nor given away
 const WHO = ['man', 'arif', 'sari', 'woman'];
 const RATE = 600, BUCKET = 1_500_000;     // taka that can be earned: six hundred a second on the average, saved up to fifteen lakh
@@ -44,6 +47,11 @@ export class Player extends DurableObject {
       await this.save(); return { p: this.view(), up };
     }
     if (d.op === 'buy') { const c = cost; if (c === undefined || !Object.hasOwn(PRICE, d.k)) return { e: 'car' }; if (P.cars[d.k]) return { e: 'have', p: this.view() }; if (P.tk < c) return { e: 'money', p: this.view() }; P.tk -= c; P.cars[d.k] = { ...look(d.look), pd: c }; P.sel = d.k; await this.save(); return { p: this.view() }; }
+    if (d.op === 'gar') { // another garage in exchange for the one he has; pr is the difference he was shown, below nought when he gets money back
+      const now_ = Object.hasOwn(GARS, P.gar || '') ? P.gar : 'kalapara'; if (typeof d.id !== 'string' || !Object.hasOwn(GARS, d.id)) return { e: 'op' }; if (d.id === now_) return { e: 'have', p: this.view() };
+      const c = GARS[d.id] - Math.floor(GARS[now_] * GBACK); if (d.pr !== c) return { e: 'price', p: this.view() }; if (P.tk < c) return { e: 'money', p: this.view() };
+      P.tk = Math.min(TOP, P.tk - c); P.gar = d.id; await this.save(); return { p: this.view() };
+    }
     if (d.op === 'look') { if (!P.cars[d.k]) return { e: 'car' }; { const o = P.cars[d.k]; P.cars[d.k] = look(d.look); if (o.pd !== undefined) P.cars[d.k].pd = o.pd; } await this.save(); return { p: this.view() }; }
     if (d.op === 'sell') { if (d.k === START || !P.cars[d.k] || !PRICE[d.k]) return { e: 'car' }; if (this.held(d.k)) return { e: 'hot' }; { const w = this.worth(d.k, P.cars[d.k]); delete P.cars[d.k]; P.tk = Math.min(TOP, P.tk + w); } if (P.sel === d.k) P.sel = START; await this.save(); return { p: this.view() }; }
     if (d.op === 'give') { // money or a car for a friend: first out of here, then in there; back again if it cannot be taken
