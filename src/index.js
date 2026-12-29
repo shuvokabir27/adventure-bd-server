@@ -111,11 +111,11 @@ export class Room extends DurableObject {
     if (t === 'z') return x && typeof x === 'object' ? this.all(['z', id, x], id) : undefined; // the scene round an accident
     if (t === 'v') { // one of his cars, by its number: what it is and where it stands; three at most
       const v = d[2]; if (!num(x, 1, 1e6) || v !== null && (typeof v !== 'object' || JSON.stringify(v).length > 700)) return;
-      const n = x | 0, vs = p.vs = p.vs || {}; if (v === null) delete vs[n]; else { vs[n] = v; const k = Object.keys(vs).map(Number).sort((a, b) => a - b); while (k.length > 3) { const o = k.shift(); delete vs[o]; this.all(['v', id, o, null], id); } }
+      const n = x | 0, vs = p.vs = p.vs || {}; if ((v === null || v.gh) && this.br) for (const [q, b] of this.br) if (b.of === id && b.n === n) { this.br.delete(q); this.all(['h', 'x', q]); } if (v === null) delete vs[n]; else { vs[n] = v; const k = Object.keys(vs).map(Number).sort((a, b) => a - b); while (k.length > 3) { const o = k.shift(); delete vs[o]; this.all(['v', id, o, null], id); } }
       await this.save(); return this.all(['v', id, n, v], id);
     }
     if (t === 't') { // taking a friend's car that stands there unlocked: the first to ask gets it
-      const o = R.ps[x], n = d[2] | 0, v = o && x !== id && o.vs && o.vs[n]; if (!v || !v.at || v.lk || v.dd || v.tb || v.th) return;
+      const o = R.ps[x], n = d[2] | 0, v = o && x !== id && o.vs && o.vs[n]; if (!v || !v.at || v.lk || v.dd || v.tb || v.th || v.gh) return;
       delete o.vs[n]; await this.save(); return this.all(['t', id, x, n]);
     }
     if (t === 'n') { if (WHO.includes(x)) { p.who = x; await this.save(); this.all(['n', id, x], id); } return; }
@@ -155,7 +155,7 @@ export class Room extends DurableObject {
     if (a === 'o') { if (id === R.host) { R.nt = of ? 0 : 1; await this.save(); this.all(['h', 'o', R.nt]); } return; }
     if (a === 'x') { if (this.br.delete(id)) this.all(['h', 'x', id]); return; }
     if (a === 'b' || a === 's') {
-      const o = R.ps[of], n = n0 | 0, v = o && of !== id && o.vs && o.vs[n], no = e => this.one(id, ['h', 'n', e]); if (!v || !v.at || v.dd || v.tb || o.gone) return no('gone');
+      const o = R.ps[of], n = n0 | 0, v = o && of !== id && o.vs && o.vs[n], no = e => this.one(id, ['h', 'n', e]); if (!v || !v.at || v.dd || v.tb || v.gh || o.gone) return no('gone');
       if (R.nt) return no('off'); if (!p.pid || !o.pid || p.pid === o.pid) return no('pid'); if (v.th || v.bo || v.k === 'wjeep') return no('car'); if (R.th[id]) return no('one'); if ((R.im[o.pid + v.k] || 0) > now) return no('im');
       const me = this.pos(id); if (!me || !this.pos(of) || me.tw !== this.pos(of).tw || Math.hypot(me.x - v.at[0], me.z - v.at[2]) > 12) return no('far');
       if (a === 'b') { if (!v.lk) return; this.br.set(id, { of, n, t: now }); return this.all(['h', 'b', id, of, n]); }
