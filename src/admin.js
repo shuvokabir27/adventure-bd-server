@@ -42,6 +42,8 @@ export class Admin extends DurableObject {
     q.exec('INSERT INTO pl (pid, n, who, t0, ls, pt, sid, st) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (pid) DO UPDATE SET n = excluded.n, who = excluded.who, t0 = excluded.t0, ls = excluded.ls, pt = pt + ?, sid = excluded.sid, st = excluded.st', pid, a.n, a.who, a.t0, now, 0, sid, st, add);
     if (!a.new) q.exec('INSERT INTO dy (d, pid, sec) VALUES (?, ?, ?) ON CONFLICT (d, pid) DO UPDATE SET sec = sec + ?', day, pid, add, add);
   }
+  /* a player had himself erased */
+  forget(pid) { const q = this.ctx.storage.sql; for (const t of ['pl', 'ses', 'dy']) q.exec(`DELETE FROM ${t} WHERE pid = ?`, pid); }
   /* profiles made before this list was kept. The machine itself cannot tell which there are, so the owner's own key asks Cloudflare for their numbers; the key is used for this one call and is kept nowhere */
   async old(d) {
     const key = String(d.key || '').trim(), API = this.env.CF_API || 'https://api.cloudflare.com/client/v4'; if (!/^[A-Za-z0-9_.-]{30,220}$/.test(key)) return { e: 'key' };
@@ -128,6 +130,7 @@ export async function live(req, env) {
   if (env.APILIMIT) { const { success } = await env.APILIMIT.limit({ key: 'live' + (req.headers.get('CF-Connecting-IP') || 'x') }); if (!success) return new Response('slow down', { status: 429 }); }
   return desk(env).fetch(req);
 }
+export const forget = async (env, pid) => { told.delete(pid); await desk(env).forget(pid); };
 export const hit = (env, t, k, p) => desk(env).hit(t, k, p).catch(() => { });
 /* told by the profile's own calls, which carry the secret code; at most once in half a minute for each */
 const told = new Map(), PF = ['web', 'apk', 'pc'], int = v => Number.isFinite(+v) ? Math.round(+v) : 0;
