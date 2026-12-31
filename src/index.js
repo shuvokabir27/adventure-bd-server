@@ -3,7 +3,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { Player, PRICE, pidOf, sha, CODE } from './player.js';
 import { Admin, admin, shop, shopReply, cost, live, hit, seen, forget } from './admin.js';
-import { privacy, erase } from './legal.js';
+import { privacy, terms, erase } from './legal.js';
 export { Player, Admin };
 
 const MAX = 4;                 // players in a room
@@ -20,7 +20,7 @@ export default {
     const u = new URL(req.url);
     if (u.pathname === '/ok') return new Response('Adventure BD server: OK\n', { headers: { 'content-type': 'text/plain; charset=utf-8' } });
     if (u.pathname === '/api') return api(req, env, ctx);
-    if (u.pathname === '/privacy') return privacy(); if (u.pathname === '/delete-account') return erase();
+    if (u.pathname === '/privacy') return privacy(); if (u.pathname === '/terms') return terms(); if (u.pathname === '/delete-account') return erase();
     if (u.pathname === '/shop') return shopReply(env);
     if (u.pathname === '/live') return live(req, env);
     if (u.pathname === '/admin' || u.pathname.startsWith('/admin/')) return admin(req, env, u);
